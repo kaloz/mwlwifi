@@ -1668,8 +1668,8 @@ int mwl_fwcmd_set_cfg_data(struct ieee80211_hw *hw, u16 type)
 	}
 	pcmd->data_len = parsed_len;
 	pcmd->cmd_hdr.cmd = cpu_to_le16(HOSTCMD_CMD_SET_CFG);
-	pcmd->cmd_hdr.len = cpu_to_le16(sizeof(*pcmd) +
-		le16_to_cpu(pcmd->data_len) - sizeof(pcmd->data));
+	pcmd->cmd_hdr.len = cpu_to_le16(struct_size(pcmd, data,
+						     le16_to_cpu(pcmd->data_len)));
 	pcmd->action = cpu_to_le16(HOSTCMD_ACT_GEN_SET);
 	pcmd->type = cpu_to_le16(type);
 
@@ -2784,7 +2784,7 @@ int mwl_fwcmd_update_encryption_enable(struct ieee80211_hw *hw,
 
 	pcmd->action_type = cpu_to_le32(ENCR_ACTION_ENABLE_HW_ENCR);
 	ether_addr_copy(pcmd->mac_addr, addr);
-	pcmd->action_data[0] = encr_type;
+	pcmd->encr_type = encr_type;
 
 	if (mwl_hif_exec_cmd(hw, HOSTCMD_CMD_UPDATE_ENCRYPTION)) {
 		mutex_unlock(&priv->fwcmd_mutex);
@@ -4078,8 +4078,8 @@ int mwl_fwcmd_set_txpwrlmt_cfg_data(struct ieee80211_hw *hw)
 		size -= parsed_len;
 
 		pcmd->cmd_hdr.cmd = cpu_to_le16(HOSTCMD_CMD_TXPWRLMT_CFG);
-		pcmd->cmd_hdr.len = cpu_to_le16(sizeof(*pcmd) +
-			data_len - sizeof(pcmd->data));
+		pcmd->cmd_hdr.len = cpu_to_le16(struct_size(pcmd, data,
+							     data_len));
 
 		if (size < sizeof(struct mwl_txpwrlmt_cfg_entry_hdr))
 			pcmd->cfgComplete = 1;
@@ -4117,14 +4117,15 @@ int mwl_fwcmd_get_txpwrlmt_cfg_data(struct ieee80211_hw *hw)
 
 		mutex_lock(&priv->fwcmd_mutex);
 
-		memset(pcmd, 0x00, sizeof(*pcmd));
+		/* The request has always carried one zeroed data byte. */
+		memset(pcmd, 0x00, struct_size(pcmd, data, 1));
 		pcmd->action = 0;
 		pcmd->subband_id = id;
 		pcmd->data_len = 0;
 		pcmd->num_entries = 0;
 
 		pcmd->cmd_hdr.cmd = cpu_to_le16(HOSTCMD_CMD_TXPWRLMT_CFG);
-		pcmd->cmd_hdr.len = cpu_to_le16(sizeof(*pcmd));
+		pcmd->cmd_hdr.len = cpu_to_le16(struct_size(pcmd, data, 1));
 
 		if (mwl_hif_exec_cmd(hw, HOSTCMD_CMD_TXPWRLMT_CFG)) {
 			mutex_unlock(&priv->fwcmd_mutex);
