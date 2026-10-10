@@ -492,6 +492,10 @@ static void mwl_fwcmd_parse_beacon(struct mwl_priv *priv,
 			beacon_info->ie_mde_len = (elen + 2);
 			beacon_info->ie_mde_ptr = (pos - 2);
 			break;
+		case WLAN_EID_RSNX:
+			beacon_info->ie_rsnx_len = (elen + 2);
+			beacon_info->ie_rsnx_ptr = (pos - 2);
+			break;
 		case WLAN_EID_HT_CAPABILITY:
 		case WLAN_EID_HT_OPERATION:
 		case WLAN_EID_OVERLAP_BSS_SCAN_PARAM:
@@ -675,6 +679,8 @@ static int mwl_fwcmd_set_ies(struct mwl_priv *priv, struct mwl_vif *mwl_vif)
 	}
 	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
 				  beacon->ie_mde_ptr, beacon->ie_mde_len);
+	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
+				  beacon->ie_rsnx_ptr, beacon->ie_rsnx_len);
 	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
 				  beacon->ie_vendor_ptr, beacon->ie_vendor_len);
 	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,

@@ -384,6 +384,7 @@ struct beacon_info {
 	u8 *ie_rsn_ptr;
 	u8 *ie_rsn48_ptr;
 	u8 *ie_mde_ptr;
+	u8 *ie_rsnx_ptr;
 	u8 *ie_ht_ptr;
 	u8 *ie_vht_ptr;
 	u8 *ie_country_ptr;
@@ -404,6 +405,7 @@ struct beacon_info {
 	u16 ie_rsn_len;
 	u16 ie_rsn48_len;
 	u16 ie_mde_len;
+	u16 ie_rsnx_len;
 	u16 ie_ht_len;
 	u16 ie_vht_len;
 	u16 ie_country_len;
