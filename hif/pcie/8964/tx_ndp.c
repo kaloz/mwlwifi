@@ -52,6 +52,7 @@ struct pcie_tx_ctrl_ndp {
 	u32 tcp_dst_src;
 	u32 tcp_sn;
 	u16 qos;
+	u8 mic_room;
 } __packed;
 
 static int pcie_tx_ring_alloc_ndp(struct mwl_priv *priv)
@@ -469,6 +470,9 @@ void pcie_tx_done_ndp(struct ieee80211_hw *hw)
 			dev_kfree_skb_any(skb);
 			goto bypass_ack;
 		} else {
+			if (tx_ctrl->mic_room)
+				skb_trim(skb, skb->len - tx_ctrl->mic_room);
+
 			/* Remove H/W dma header */
 			dma_data = (struct pcie_dma_data *)skb->data;
 
@@ -529,6 +533,7 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 	bool eapol_frame = false;
 	bool start_ba_session = false;
 	struct pcie_tx_ctrl_ndp *tx_ctrl;
+	int mic_room = 0;
 
 	tx_info = IEEE80211_SKB_CB(skb);
 	k_conf = tx_info->control.hw_key;
@@ -601,6 +606,16 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 		}
 
 		pcie_tx_encapsulate_frame(priv, skb, k_conf);
+		if (k_conf) {
+			switch (k_conf->cipher) {
+			case WLAN_CIPHER_SUITE_CCMP:
+			case WLAN_CIPHER_SUITE_CCMP_256:
+			case WLAN_CIPHER_SUITE_GCMP:
+			case WLAN_CIPHER_SUITE_GCMP_256:
+				mic_room = k_conf->icv_len;
+				break;
+			}
+		}
 	} else {
 		tid = qos & 0x7;
 		if (sta && sta->deflink.ht_cap.ht_supported && !eapol_frame &&
@@ -658,12 +673,26 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 		}
 	}
 
+	if (mic_room) {
+		/* The firmware expects the length of a protected
+		 * management frame to include room for the MIC.
+		 */
+		if (skb_tailroom(skb) < mic_room &&
+		    pskb_expand_head(skb, 0, mic_room, GFP_ATOMIC)) {
+			ieee80211_free_txskb(hw, skb);
+			return;
+		}
+		skb_put_zero(skb, mic_room);
+		wh = &((struct pcie_dma_data *)skb->data)->wh;
+	}
+
 	index = SYSADPT_TX_WMM_QUEUES - index - 1;
 
 	tx_ctrl = (struct pcie_tx_ctrl_ndp *)tx_info->driver_data;
 	tx_ctrl->tx_que_priority = tx_que_priority;
 	tx_ctrl->hdrlen = ieee80211_hdrlen(wh->frame_control);
 	tx_ctrl->flags = 0;
+	tx_ctrl->mic_room = mic_room;
 	tx_ctrl->qos = qos;
 	if (!mgmtframe)
 		tx_ctrl->flags |= TX_CTRL_TYPE_DATA;
