@@ -21,7 +21,6 @@
 #include "sysadpt.h"
 #include "core.h"
 #include "utils.h"
-#include "vendor_cmd.h"
 #include "hif/fwcmd.h"
 #include "hif/pcie/dev.h"
 #include "hif/pcie/fwdl.h"
@@ -370,9 +369,6 @@ static int pcie_exec_cmd(struct ieee80211_hw *hw, unsigned short cmd)
 		if (++priv->cmd_timeouts == FW_CMD_HUNG_COUNT)
 			wiphy_err(hw->wiphy,
 				  "firmware stopped responding\n");
-		if (priv->heartbeat)
-			vendor_cmd_basic_event(hw->wiphy,
-					       MWL_VENDOR_EVENT_CMD_TIMEOUT);
 	} else if (!rc) {
 		if (priv->cmd_timeouts >= FW_CMD_HUNG_COUNT)
 			wiphy_info(hw->wiphy, "firmware responds again\n");
@@ -1609,8 +1605,6 @@ static int pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		goto err_wl_init;
 	}
 
-	vendor_cmd_basic_event(hw->wiphy, MWL_VENDOR_EVENT_DRIVER_READY);
-
 	return rc;
 
 err_wl_init:
@@ -1643,7 +1637,6 @@ static void pcie_remove(struct pci_dev *pdev)
 		while (priv->in_send_cmd)
 			usleep_range(1000, 2000);
 	}
-	vendor_cmd_basic_event(hw->wiphy, MWL_VENDOR_EVENT_DRIVER_START_REMOVE);
 	mwl_deinit_hw(hw);
 	pci_set_drvdata(pdev, NULL);
 	mwl_free_hw(hw);
