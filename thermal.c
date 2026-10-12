@@ -94,7 +94,7 @@ static ssize_t mwl_thermal_show_temp(struct device *dev,
 		ret = snprintf(buf, PAGE_SIZE, "%d\n", temperature * 100);
 	}
 
-	/* display in millidegree celcius */
+	/* display in millidegrees Celsius */
 out:
 	return ret;
 }
