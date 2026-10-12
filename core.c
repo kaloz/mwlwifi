@@ -904,7 +904,6 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	priv->wmm_enabled = false;
 	priv->powinited = 0;
 	priv->wds_check = false;
-	priv->dfs_test = false;
 	priv->csa_active = false;
 	priv->dfs_chirp_count_min = 5;
 	priv->dfs_chirp_time_interval = 1000;
