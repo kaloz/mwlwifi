@@ -391,13 +391,6 @@ struct beacon_info {
 	u8 *ie_meshid_ptr;
 	u8 *ie_meshcfg_ptr;
 	u8 *ie_meshchsw_ptr;
-	u8 *ie_vendor_ptr;
-	u8 *ie_fast_bss_transition_ptr;
-	u8 *ie_neighbor_report_ptr;
-	u8 *ie_measure_request_ptr;
-	u8 *ie_measure_report_ptr;
-	u8 *ie_erp_info_ptr;
-	u8 *ie_mmie_ptr;
 
 	/* An element with its header can be 257 bytes long. */
 	u16 ie_wmm_len;
@@ -412,13 +405,10 @@ struct beacon_info {
 	u16 ie_meshid_len;
 	u16 ie_meshcfg_len;
 	u16 ie_meshchsw_len;
-	u16 ie_vendor_len;
-	u16 ie_fast_bss_transition_len;
-	u16 ie_neighbor_report_len;
-	u16 ie_measure_request_len;
-	u16 ie_measure_report_len;
-	u16 ie_erp_info_len;
-	u16 ie_mmie_len;
+	/* Elements not handled above, passed through to the firmware */
+	u8 ie_list_other[MWL_IE_LIST_PROPRIETARY_LEN];
+	u8 ie_other_len;
+	bool ie_other_dropped;
 };
 
 struct mwl_vif {
