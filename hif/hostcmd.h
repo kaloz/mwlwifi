@@ -32,7 +32,6 @@
 #define HOSTCMD_CMD_802_11_TX_POWER             0x001f
 #define HOSTCMD_CMD_802_11_RF_ANTENNA           0x0020
 #define HOSTCMD_CMD_BROADCAST_SSID_ENABLE       0x0050 /* per-vif */
-#define HOSTCMD_CMD_SET_CFG                     0x008f
 #define HOSTCMD_CMD_SET_RF_CHANNEL              0x010a
 #define HOSTCMD_CMD_SET_AID                     0x010d /* per-vif */
 #define HOSTCMD_CMD_SET_INFRA_MODE              0x010e /* per-vif */
@@ -413,19 +412,6 @@ struct hostcmd_cmd_broadcast_ssid_enable {
 	struct hostcmd_header cmd_hdr;
 	__le32 enable;
 	__le32 hidden_ssid_info;
-} __packed;
-
-/* HOSTCMD_CMD_SET_CFG */
-struct hostcmd_cmd_set_cfg {
-	struct hostcmd_header cmd_hdr;
-	/* Action */
-	__le16 action;
-	/* Type */
-	__le16 type;
-	/* Data length */
-	__le16 data_len;
-	/* Data */
-	u8 data[1];
 } __packed;
 
 /* HOSTCMD_CMD_SET_RF_CHANNEL */
@@ -1272,10 +1258,7 @@ struct hostcmd_cmd_edmac_ctrl {
 } __packed;
 
 /* HOSTCMD_CMD_TXPWRLMT_CFG */
-#define TXPWRLMT_CFG_VERSION_INFO_LEN 0x4
 #define TXPWRLMT_CFG_MAX_SUBBAND_INFO 0x5
-#define TXPWRLMT_CFG_SIG_LEN          0x4
-#define TXPWRLMT_CFG_SIGNATURE        0xA1240E01
 
 struct hostcmd_cmd_txpwrlmt_cfg {
 	struct hostcmd_header cmd_hdr;
@@ -1291,15 +1274,6 @@ struct hostcmd_cmd_txpwrlmt_cfg {
 	__le16 num_entries;
 	/* Data */
 	u8 data[1];
-} __packed;
-
-struct mwl_txpwrlmt_cfg_entry_hdr {
-	/* subband id */
-	__le16 id;
-	/* length */
-	__le16 len;
-	/* number of entries */
-	__le16 num_entries;
 } __packed;
 
 /* HOSTCMD_CMD_MCAST_CTS */

@@ -18,7 +18,7 @@
  */
 
 #include <linux/etherdevice.h>
-#include <linux/ctype.h>
+#include <linux/hex.h>
 #include <linux/unaligned.h>
 
 #include "sysadpt.h"
@@ -53,7 +53,6 @@ char *mwl_fwcmd_get_cmd_string(unsigned short cmd)
 		{ HOSTCMD_CMD_802_11_TX_POWER, "80211TxPower" },
 		{ HOSTCMD_CMD_802_11_RF_ANTENNA, "80211RfAntenna" },
 		{ HOSTCMD_CMD_BROADCAST_SSID_ENABLE, "BroadcastSsidEnable" },
-		{ HOSTCMD_CMD_SET_CFG, "SetCfg" },
 		{ HOSTCMD_CMD_SET_RF_CHANNEL, "SetRfChannel" },
 		{ HOSTCMD_CMD_SET_AID, "SetAid" },
 		{ HOSTCMD_CMD_SET_INFRA_MODE, "SetInfraMode" },
@@ -847,70 +846,6 @@ static int mwl_fwcmd_encryption_set_cmd_info(struct hostcmd_cmd_set_key *cmd,
 	return 0;
 }
 
-static __le16 mwl_fwcmd_parse_cal_cfg(const u8 *src, size_t len, u8 *dst)
-{
-	const u8 *ptr;
-	u8 *dptr;
-	char byte_str[3];
-	long res;
-
-	ptr = src;
-	dptr = dst;
-	byte_str[2] = '\0';
-
-	while (ptr - src < len) {
-		if (*ptr && (isspace(*ptr) || iscntrl(*ptr))) {
-			ptr++;
-			continue;
-		}
-
-		if (isxdigit(*ptr)) {
-			byte_str[0] = *ptr++;
-			byte_str[1] = *ptr++;
-			if (kstrtol(byte_str, 16, &res))
-				return -EINVAL;
-			*dptr++ = res;
-		} else {
-			ptr++;
-		}
-	}
-
-	return cpu_to_le16(dptr - dst);
-}
-
-static u16 mwl_fwcmd_parse_txpwrlmt_cfg(const u8 *src, size_t len,
-					u16 parse_len, u8 *dst)
-{
-	const u8 *ptr;
-	u8 *dptr;
-	char byte_str[3];
-	long res;
-
-	ptr = src;
-	dptr = dst;
-	byte_str[2] = '\0';
-
-	while ((ptr - src < len) && (dptr - dst < parse_len)) {
-		if (*ptr && (isspace(*ptr) || iscntrl(*ptr))) {
-			ptr++;
-			continue;
-		}
-
-		if (isxdigit(*ptr)) {
-			byte_str[0] = *ptr++;
-			byte_str[1] = *ptr++;
-			if (kstrtol(byte_str, 16, &res)) {
-				return -EINVAL;
-			}
-			*dptr++ = res;
-		} else {
-			ptr++;
-		}
-	}
-
-	return (ptr - src);
-}
-
 const struct hostcmd_get_hw_spec
 *mwl_fwcmd_get_hw_specs(struct ieee80211_hw *hw)
 {
@@ -1478,51 +1413,6 @@ int mwl_fwcmd_broadcast_ssid_enable(struct ieee80211_hw *hw,
 	}
 
 	mutex_unlock(&priv->fwcmd_mutex);
-
-	return 0;
-}
-
-int mwl_fwcmd_set_cfg_data(struct ieee80211_hw *hw, u16 type)
-{
-	struct mwl_priv *priv = hw->priv;
-	struct hostcmd_cmd_set_cfg *pcmd;
-	u16 parsed_len;
-	if (!priv->cal_data)
-		return 0;
-
-	pcmd = (struct hostcmd_cmd_set_cfg *)&priv->pcmd_buf[0];
-
-	mutex_lock(&priv->fwcmd_mutex);
-
-	memset(pcmd, 0x00, sizeof(*pcmd));
-	parsed_len = mwl_fwcmd_parse_cal_cfg(priv->cal_data->data,
-						 priv->cal_data->size,
-						 pcmd->data);
-	if (parsed_len == -EINVAL) {
-		mutex_unlock(&priv->fwcmd_mutex);
-		return -EIO;
-	}
-	pcmd->data_len = parsed_len;
-	pcmd->cmd_hdr.cmd = cpu_to_le16(HOSTCMD_CMD_SET_CFG);
-	pcmd->cmd_hdr.len = cpu_to_le16(sizeof(*pcmd) +
-		le16_to_cpu(pcmd->data_len) - sizeof(pcmd->data));
-	pcmd->action = cpu_to_le16(HOSTCMD_ACT_GEN_SET);
-	pcmd->type = cpu_to_le16(type);
-
-	utils_dump_data_debug("CalData:", pcmd->data,
-			      le16_to_cpu(pcmd->data_len));
-
-	if (mwl_hif_exec_cmd(hw, HOSTCMD_CMD_SET_CFG)) {
-		mutex_unlock(&priv->fwcmd_mutex);
-		release_firmware(priv->cal_data);
-		priv->cal_data = NULL;
-		return -EIO;
-	}
-
-	mutex_unlock(&priv->fwcmd_mutex);
-
-	release_firmware(priv->cal_data);
-	priv->cal_data = NULL;
 
 	return 0;
 }
@@ -3764,113 +3654,6 @@ int mwl_fwcmd_config_EDMACCtrl(struct ieee80211_hw *hw, int EDMAC_Ctrl)
 	}
 
 	mutex_unlock(&priv->fwcmd_mutex);
-
-	return 0;
-}
-
-int mwl_fwcmd_set_txpwrlmt_cfg_data(struct ieee80211_hw *hw)
-{
-	struct mwl_priv *priv = hw->priv;
-	struct hostcmd_cmd_txpwrlmt_cfg *pcmd;
-	struct mwl_txpwrlmt_cfg_entry_hdr hdr;
-	u16 id, parsed_len, size;
-	__le32 txpwr_cfg_sig;
-	u8 version[TXPWRLMT_CFG_VERSION_INFO_LEN];
-	const u8 *ptr;
-
-	if (!priv->txpwrlmt_file)
-		return 0;
-
-	ptr = priv->txpwrlmt_file->data;
-	size = priv->txpwrlmt_file->size;
-
-	/* Parsing TxPwrLmit Conf file Signature */
-	parsed_len = mwl_fwcmd_parse_txpwrlmt_cfg(ptr, size,
-						  TXPWRLMT_CFG_SIG_LEN,
-						  (u8 *)&txpwr_cfg_sig);
-	if (parsed_len == -EINVAL)
-		return -EINVAL;
-
-	ptr += parsed_len;
-	size -= parsed_len;
-
-	if (le32_to_cpu(txpwr_cfg_sig) != TXPWRLMT_CFG_SIGNATURE) {
-		wiphy_err(hw->wiphy,
-			  "txpwrlmt config signature mismatch\n");
-		release_firmware(priv->txpwrlmt_file);
-		priv->txpwrlmt_file = NULL;
-		return 0;
-	}
-
-	/* Parsing TxPwrLmit Conf file Version */
-	parsed_len = mwl_fwcmd_parse_txpwrlmt_cfg(ptr, size,
-						  TXPWRLMT_CFG_VERSION_INFO_LEN,
-						  version);
-	if (parsed_len == -EINVAL)
-		return -EINVAL;
-
-	ptr += parsed_len;
-	size -= parsed_len;
-
-	for (id = 0; id < TXPWRLMT_CFG_MAX_SUBBAND_INFO; id++) {
-		u16 data_len;
-
-		/*Parsing tx pwr cfg subband header info*/
-		parsed_len = sizeof(struct mwl_txpwrlmt_cfg_entry_hdr);
-		parsed_len = mwl_fwcmd_parse_txpwrlmt_cfg(ptr, size,
-							  parsed_len,
-							  (u8 *)&hdr);
-		if (parsed_len == -EINVAL)
-			return -EINVAL;
-
-		ptr += parsed_len;
-		size -= parsed_len;
-		data_len = le16_to_cpu(hdr.len) -
-			sizeof(struct mwl_txpwrlmt_cfg_entry_hdr);
-
-		pcmd = (struct hostcmd_cmd_txpwrlmt_cfg *)&priv->pcmd_buf[0];
-
-		mutex_lock(&priv->fwcmd_mutex);
-
-		memset(pcmd, 0x00, sizeof(*pcmd));
-		pcmd->action = cpu_to_le16(HOSTCMD_ACT_GEN_SET);
-		pcmd->subband_id = hdr.id;
-		pcmd->data_len = cpu_to_le16(data_len);
-		pcmd->num_entries = hdr.num_entries;
-
-		/* Parsing tx pwr cfg subband header info */
-		parsed_len = mwl_fwcmd_parse_txpwrlmt_cfg(ptr, size,
-							  data_len, pcmd->data);
-
-		if (parsed_len == -EINVAL) {
-			mutex_unlock(&priv->fwcmd_mutex);
-			release_firmware(priv->txpwrlmt_file);
-			priv->txpwrlmt_file = NULL;
-			return -EIO;
-		}
-
-		ptr += parsed_len;
-		size -= parsed_len;
-
-		pcmd->cmd_hdr.cmd = cpu_to_le16(HOSTCMD_CMD_TXPWRLMT_CFG);
-		pcmd->cmd_hdr.len = cpu_to_le16(sizeof(*pcmd) +
-			data_len - sizeof(pcmd->data));
-
-		if (size < sizeof(struct mwl_txpwrlmt_cfg_entry_hdr))
-			pcmd->cfgComplete = 1;
-
-		if (mwl_hif_exec_cmd(hw, HOSTCMD_CMD_TXPWRLMT_CFG)) {
-			mutex_unlock(&priv->fwcmd_mutex);
-			release_firmware(priv->txpwrlmt_file);
-			priv->txpwrlmt_file = NULL;
-			return -EIO;
-		}
-
-		mutex_unlock(&priv->fwcmd_mutex);
-	}
-
-	release_firmware(priv->txpwrlmt_file);
-	priv->txpwrlmt_file = NULL;
 
 	return 0;
 }

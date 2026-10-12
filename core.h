@@ -154,8 +154,6 @@ enum {
 struct mwl_chip_info {
 	const char *part_name;
 	const char *fw_image;
-	const char *cal_file;
-	const char *txpwrlmt_file;
 	int antenna_tx;
 	int antenna_rx;
 };
@@ -211,8 +209,6 @@ struct mwl_priv {
 	struct ieee80211_hw *hw;
 	struct device *dev;
 	struct firmware *fw_ucode;
-	struct firmware *cal_data;
-	struct firmware *txpwrlmt_file;
 	struct otp_data otp_data;
 	struct txpwrlmt_cfg_data txpwrlmt_data;
 	bool fw_device_pwrtbl;
@@ -538,8 +534,7 @@ struct ieee80211_hw *mwl_alloc_hw(int bus_type,
 
 void mwl_free_hw(struct ieee80211_hw *hw);
 
-int mwl_init_hw(struct ieee80211_hw *hw, const char *fw_name,
-		const char *cal_name, const char *txpwrlmt_name);
+int mwl_init_hw(struct ieee80211_hw *hw, const char *fw_name);
 
 void mwl_deinit_hw(struct ieee80211_hw *hw);
 

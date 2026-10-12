@@ -66,32 +66,24 @@ static struct mwl_chip_info pcie_chip_tbl[] = {
 	[MWL8864] = {
 		.part_name	= "88W8864",
 		.fw_image	= "mwlwifi/88W8864.bin",
-		.cal_file	= NULL,
-		.txpwrlmt_file  = NULL,
 		.antenna_tx	= ANTENNA_TX_4_AUTO,
 		.antenna_rx	= ANTENNA_RX_4_AUTO,
 	},
 	[MWL8897] = {
 		.part_name	= "88W8897",
 		.fw_image	= "mwlwifi/88W8897.bin",
-		.cal_file	= NULL,
-		.txpwrlmt_file  = NULL,
 		.antenna_tx	= ANTENNA_TX_2,
 		.antenna_rx	= ANTENNA_RX_2,
 	},
 	[MWL8964] = {
 		.part_name	= "88W8964",
 		.fw_image	= "mwlwifi/88W8964.bin",
-		.cal_file	= NULL,
-		.txpwrlmt_file  = NULL,
 		.antenna_tx	= ANTENNA_TX_4_AUTO,
 		.antenna_rx	= ANTENNA_RX_4_AUTO,
 	},
 	[MWL8997] = {
 		.part_name	= "88W8997",
 		.fw_image	= "mwlwifi/88W8997.bin",
-		.cal_file	= "mwlwifi/WlanCalData_ext.conf",
-		.txpwrlmt_file  = "mwlwifi/txpwrlmt_cfg.conf",
 		.antenna_tx	= ANTENNA_TX_2,
 		.antenna_rx	= ANTENNA_RX_2,
 	},
@@ -1855,9 +1847,7 @@ static int pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (rc)
 		goto err_alloc_pci_resource;
 
-	rc = mwl_init_hw(hw, pcie_chip_tbl[priv->chip_type].fw_image,
-			 pcie_chip_tbl[priv->chip_type].cal_file,
-			 pcie_chip_tbl[priv->chip_type].txpwrlmt_file);
+	rc = mwl_init_hw(hw, pcie_chip_tbl[priv->chip_type].fw_image);
 	if (rc)
 		goto err_wl_init;
 
