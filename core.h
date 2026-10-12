@@ -381,7 +381,7 @@ struct beacon_info {
 	u8 ie_list_vht[24];
 	u8 *ie_wmm_ptr;
 	u8 *ie_wsc_ptr;
-	u8 *ie_rsn_ptr;
+	u8 *ie_wpa_ptr;
 	u8 *ie_rsn48_ptr;
 	u8 *ie_mde_ptr;
 	u8 *ie_rsnx_ptr;
@@ -402,7 +402,7 @@ struct beacon_info {
 	/* An element with its header can be 257 bytes long. */
 	u16 ie_wmm_len;
 	u16 ie_wsc_len;
-	u16 ie_rsn_len;
+	u16 ie_wpa_len;
 	u16 ie_rsn48_len;
 	u16 ie_mde_len;
 	u16 ie_rsnx_len;
