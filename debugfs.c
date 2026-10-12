@@ -20,6 +20,7 @@
 #include <linux/etherdevice.h>
 
 #include "sysadpt.h"
+#include "compat.h"
 #include "core.h"
 #include "utils.h"
 #include "thermal.h"
@@ -1934,9 +1935,9 @@ static ssize_t mwl_debugfs_core_dump_read(struct file *file, char __user *ubuf,
 		return -ENOMEM;
 	p = (char *)page;
 
-	core_dump = kzalloc(sizeof(*core_dump), GFP_KERNEL);
+	core_dump = kzalloc_obj(*core_dump);
 	buff = kzalloc(MAX_CORE_DUMP_BUFFER, GFP_KERNEL);
-	cd = kmalloc(sizeof(*cd), GFP_KERNEL);
+	cd = kmalloc_obj(*cd);
 	if (!core_dump || !buff || !cd) {
 		ret = -ENOMEM;
 		goto err;
@@ -1948,7 +1949,7 @@ static ssize_t mwl_debugfs_core_dump_read(struct file *file, char __user *ubuf,
 	}
 	memcpy(cd, buff, sizeof(*cd));
 
-	if (cd->num_regions > min(MAX_CORE_REGIONS, 16)) {
+	if (cd->num_regions > MAX_CORE_REGIONS) {
 		wiphy_err(priv->hw->wiphy, "core dump: %d regions\n",
 			  cd->num_regions);
 		ret = -EIO;
