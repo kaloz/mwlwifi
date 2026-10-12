@@ -1038,7 +1038,7 @@ static void mwl_wl_deinit(struct mwl_priv *priv)
 {
 	struct ieee80211_hw *hw = priv->hw;
 
-	timer_delete_sync(&priv->period_timer);
+	timer_shutdown_sync(&priv->period_timer);
 
 	/* Unregistering stops the interfaces, which masks the device's
 	 * interrupts; only then can the handler go.
