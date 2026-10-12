@@ -759,17 +759,11 @@ static irqreturn_t mwl_isr(int irq, void *dev_id)
 	return mwl_hif_irq_handler(hw);
 }
 
-#ifdef timer_setup
 static void timer_routine(struct timer_list *t)
 {
 	struct mwl_priv *priv = timer_container_of(priv, t, period_timer);
 	struct ieee80211_hw *hw = priv->hw;
-#else
-static void timer_routine(unsigned long data)
-{
-	struct ieee80211_hw *hw = (struct ieee80211_hw *)data;
-	struct mwl_priv *priv = hw->priv;
-#endif
+
 	if (priv->heartbeat) {
 		if ((jiffies - priv->pre_jiffies) >=
 		    msecs_to_jiffies(priv->heartbeat * 1000)) {
@@ -990,11 +984,7 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	/* timer_routine() queues work on mac80211's workqueue, which
 	 * ieee80211_register_hw() creates.
 	 */
-#ifdef timer_setup
 	timer_setup(&priv->period_timer, timer_routine, 0);
-#else
-	setup_timer(&priv->period_timer, timer_routine, (unsigned long)hw);
-#endif
 	mod_timer(&priv->period_timer, jiffies +
 		  msecs_to_jiffies(SYSADPT_TIMER_WAKEUP_TIME));
 
