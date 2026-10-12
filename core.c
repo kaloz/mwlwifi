@@ -19,7 +19,6 @@
 
 #include "sysadpt.h"
 #include "core.h"
-#include "vendor_cmd.h"
 #include "thermal.h"
 #include "debugfs.h"
 #include "hif/fwcmd.h"
@@ -958,8 +957,6 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	priv->led_blink_enable = 1;
 	priv->led_blink_rate = LED_BLINK_RATE_MID;
 	mwl_fwcmd_led_ctrl(hw, priv->led_blink_enable, priv->led_blink_rate);
-
-	vendor_cmd_register(hw->wiphy);
 
 	/* Install the handler before mac80211 can call start(), which
 	 * unmasks the device's interrupts: when the module loads after
