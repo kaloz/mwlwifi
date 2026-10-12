@@ -543,6 +543,9 @@ struct hostcmd_cmd_set_fixed_rate {
 	u8 management_rate;
 } __packed;
 
+/* Size of the firmware's SET_IES proprietary element buffer */
+#define MWL_IE_LIST_PROPRIETARY_LEN 112
+
 /* HOSTCMD_CMD_SET_IES */
 struct hostcmd_cmd_set_ies {
 	struct hostcmd_header cmd_hdr;
@@ -553,7 +556,7 @@ struct hostcmd_cmd_set_ies {
 	/*Buffer size same as Generic_Beacon*/
 	u8 ie_list_ht[148];
 	u8 ie_list_vht[24];
-	u8 ie_list_proprietary[112];
+	u8 ie_list_proprietary[MWL_IE_LIST_PROPRIETARY_LEN];
 } __packed;
 
 /* HOSTCMD_CMD_SET_LINKADAPT_CS_MODE */
