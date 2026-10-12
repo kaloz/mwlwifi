@@ -23,8 +23,6 @@
 #include <linux/of.h>
 #include <net/mac80211.h>
 
-#define CMD_BUF_SIZE     0x4000
-
 #include "hif/hif.h"
 #include "hif/hostcmd.h"
 
@@ -354,6 +352,8 @@ struct mwl_priv {
 	bool optimization_level;
 	u32 feature;
 };
+
+#define MWL_CMD_BUF_SIZE 0x4000
 
 struct beacon_info {
 	bool valid;
