@@ -552,14 +552,10 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 	}
 
 	if (mgmtframe) {
-		u16 capab;
+		int addba_tid = utils_addba_req_tid(mgmt);
 
-		if (unlikely(ieee80211_is_action(wh->frame_control) &&
-			     mgmt->u.action.category == WLAN_CATEGORY_BACK &&
-			     mgmt->u.action.action_code ==
-			     WLAN_ACTION_ADDBA_REQ)) {
-			capab = le16_to_cpu(mgmt->u.action.addba_req.capab);
-			tid = (capab & IEEE80211_ADDBA_PARAM_TID_MASK) >> 2;
+		if (unlikely(addba_tid >= 0)) {
+			tid = addba_tid;
 			index = utils_tid_to_ac(tid);
 		}
 
