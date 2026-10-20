@@ -620,8 +620,6 @@ struct pcie_priv {
 	u32 acnt_wrap;
 	u32 acnt_drop;
 
-	/* KF2 - 88W8997 */
-	struct firmware *cal_data;
 	/* Write pointer for TXBD ring */
 	u32 txbd_wrptr;
 	/* Shadow copy of TXBD read pointer */
@@ -777,7 +775,7 @@ static inline void pcie_tx_add_dma_header(struct mwl_priv *priv,
 		memmove(&dma_data->wh, wh, hdrlen);
 
 	if (hdrlen != sizeof(dma_data->wh))
-		memset(((void *)&dma_data->wh) + hdrlen, 0,
+		memset((u8 *)&dma_data->wh + hdrlen, 0,
 		       sizeof(dma_data->wh) - hdrlen);
 
 	/* Firmware length is the length of the fully formed "802.11

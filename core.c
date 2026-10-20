@@ -166,11 +166,10 @@ static const struct region_code_mapping regmap[] = {
 
 static int mwl_prepare_cmd_buf(struct mwl_priv *priv)
 {
-	priv->pcmd_buf =
-		(unsigned short *)dmam_alloc_coherent(priv->dev,
-						      MWL_CMD_BUF_SIZE,
-						      &priv->pphys_cmd_buf,
-						      GFP_KERNEL);
+	priv->pcmd_buf = dmam_alloc_coherent(priv->dev,
+					      MWL_CMD_BUF_SIZE,
+					      &priv->pphys_cmd_buf,
+					      GFP_KERNEL);
 	if (!priv->pcmd_buf) {
 		wiphy_err(priv->hw->wiphy,
 			  "cannot alloc memory for command buffer\n");
@@ -192,11 +191,9 @@ err:
 
 static int mwl_init_firmware(struct mwl_priv *priv, const char *fw_name)
 {
-	int rc = 0;
+	int rc;
 
-	rc = request_firmware((const struct firmware **)&priv->fw_ucode,
-			      fw_name, priv->dev);
-
+	rc = request_firmware(&priv->fw_ucode, fw_name, priv->dev);
 	if (rc) {
 		wiphy_err(priv->hw->wiphy,
 			  "cannot find firmware image <%s>\n", fw_name);
