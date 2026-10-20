@@ -28,7 +28,7 @@ static int fake_fw_thread(void *data)
 	struct fake_fw *fw = data;
 	struct pcie_priv *pcie_priv = fw->priv->hif.priv;
 	void __iomem *bell = pcie_priv->iobase1 + MACREG_REG_H2A_INTERRUPT_EVENTS;
-	struct hostcmd_header *hdr = (void *)fw->priv->pcmd_buf;
+	struct hostcmd_header *hdr = fw->priv->pcmd_buf;
 
 	while (!kthread_should_stop()) {
 		if (readl(bell) & MACREG_H2ARIC_BIT_DOOR_BELL) {
@@ -52,7 +52,7 @@ static int fake_fw_thread(void *data)
  */
 static int fake_fw_cmd(struct fake_fw *fw, s64 *ms)
 {
-	struct hostcmd_header *hdr = (void *)fw->priv->pcmd_buf;
+	struct hostcmd_header *hdr = fw->priv->pcmd_buf;
 	ktime_t start = ktime_get();
 	int rc;
 
