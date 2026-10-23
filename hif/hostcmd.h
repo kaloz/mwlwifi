@@ -789,7 +789,7 @@ struct hostcmd_cmd_update_encryption {
 	/* size of the data buffer attached. */
 	__le32 data_length;
 	u8 mac_addr[ETH_ALEN];
-	u8 action_data[1];
+	u8 action_data[];
 } __packed;
 
 struct wep_type_key {

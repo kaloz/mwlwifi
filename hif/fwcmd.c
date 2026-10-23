@@ -2292,7 +2292,7 @@ int mwl_fwcmd_update_encryption_enable(struct ieee80211_hw *hw,
 
 	memset(pcmd, 0x00, sizeof(*pcmd));
 	pcmd->cmd_hdr.cmd = cpu_to_le16(HOSTCMD_CMD_UPDATE_ENCRYPTION);
-	pcmd->cmd_hdr.len = cpu_to_le16(sizeof(*pcmd));
+	pcmd->cmd_hdr.len = cpu_to_le16(struct_size(pcmd, action_data, 1));
 	pcmd->cmd_hdr.macid = mwl_vif->macid;
 
 	pcmd->action_type = cpu_to_le32(ENCR_ACTION_ENABLE_HW_ENCR);
