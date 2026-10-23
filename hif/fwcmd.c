@@ -2386,7 +2386,7 @@ int mwl_fwcmd_update_encryption_enable(struct ieee80211_hw *hw,
 
 	pcmd->action_type = cpu_to_le32(ENCR_ACTION_ENABLE_HW_ENCR);
 	ether_addr_copy(pcmd->mac_addr, addr);
-	pcmd->action_data[0] = encr_type;
+	pcmd->encr_type = encr_type;
 
 	if (mwl_hif_exec_cmd(hw, HOSTCMD_CMD_UPDATE_ENCRYPTION)) {
 		mutex_unlock(&priv->fwcmd_mutex);
