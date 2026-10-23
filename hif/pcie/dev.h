@@ -801,11 +801,12 @@ static inline void pcie_tx_encapsulate_frame(struct mwl_priv *priv,
 	 * - WEP: 4 trailer bytes (ICV)
 	 * - TKIP: 12 trailer bytes (8 MIC + 4 ICV)
 	 * - CCMP: 8 trailer bytes (MIC)
+	 * - CCMP-256, GCMP, GCMP-256: 16 trailer bytes (MIC)
 	 */
 
 	if (k_conf) {
 		/* With IEEE80211_KEY_FLAG_GENERATE_IV_MGMT, mac80211 has
-		 * already inserted the CCMP or GCMP header.
+		 * already inserted the CCMP/GCMP header.
 		 */
 		if (!(ieee80211_is_mgmt(wh->frame_control) &&
 		      (k_conf->flags & IEEE80211_KEY_FLAG_GENERATE_IV_MGMT)))

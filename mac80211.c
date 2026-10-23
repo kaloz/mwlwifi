@@ -584,38 +584,35 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 			encr_type = ENCR_TYPE_WEP;
 			break;
 		case WLAN_CIPHER_SUITE_CCMP:
-			encr_type = ENCR_TYPE_CCMP;
+		case WLAN_CIPHER_SUITE_CCMP_256:
+		case WLAN_CIPHER_SUITE_GCMP:
+		case WLAN_CIPHER_SUITE_GCMP_256:
+			/* Only the 88W8964 advertises the 256-bit and GCMP
+			 * ciphers.
+			 */
+			if (key->cipher == WLAN_CIPHER_SUITE_CCMP_256)
+				encr_type = ENCR_TYPE_CCMP_256;
+			else if (key->cipher == WLAN_CIPHER_SUITE_GCMP)
+				encr_type = ENCR_TYPE_GCMP;
+			else if (key->cipher == WLAN_CIPHER_SUITE_GCMP_256)
+				encr_type = ENCR_TYPE_GCMP_256;
+			else
+				encr_type = ENCR_TYPE_CCMP;
+
 			if (priv->chip_type != MWL8964)
 				key->flags |= IEEE80211_KEY_FLAG_GENERATE_IV;
 			else
-				/* The 88W8964 firmware fills in the CCMP
+				/* The 88W8964 firmware fills in the CCMP/GCMP
 				 * header of data frames, but not of
 				 * protected management frames.
 				 */
 				key->flags |=
 					IEEE80211_KEY_FLAG_GENERATE_IV_MGMT;
 			break;
-		/* Only the 88W8964 offloads the following ciphers. As with
-		 * CCMP, its firmware doesn't fill in the header of protected
-		 * management frames.
-		 */
-		case WLAN_CIPHER_SUITE_CCMP_256:
-			encr_type = ENCR_TYPE_CCMP_256;
-			key->flags |= IEEE80211_KEY_FLAG_GENERATE_IV_MGMT;
-			break;
-		case WLAN_CIPHER_SUITE_GCMP:
-			encr_type = ENCR_TYPE_GCMP;
-			key->flags |= IEEE80211_KEY_FLAG_GENERATE_IV_MGMT;
-			break;
-		case WLAN_CIPHER_SUITE_GCMP_256:
-			encr_type = ENCR_TYPE_GCMP_256;
-			key->flags |= IEEE80211_KEY_FLAG_GENERATE_IV_MGMT;
-			break;
 		case WLAN_CIPHER_SUITE_TKIP:
-			encr_type = ENCR_TYPE_TKIP;
 			if (priv->chip_type != MWL8964)
-				key->flags |= IEEE80211_KEY_FLAG_GENERATE_MMIC |
-					      IEEE80211_KEY_FLAG_GENERATE_IV;
+				key->flags |= IEEE80211_KEY_FLAG_GENERATE_MMIC | IEEE80211_KEY_FLAG_GENERATE_IV;
+			encr_type = ENCR_TYPE_TKIP;
 			break;
 		default:
 			encr_type = ENCR_TYPE_DISABLE;
