@@ -1064,7 +1064,7 @@ static ssize_t mwl_debugfs_ratetable_read(struct file *file, char __user *ubuf,
 	u32 rate_info;
 	u8 fmt, stbc, bw, sgi, mcs, preamble_gf, power_id, ldpc, bf, ant;
 	int idx, rate, nss;
-	bool found = false;
+	bool found;
 	ssize_t ret;
 
 	if (!p)
@@ -1075,6 +1075,7 @@ static ssize_t mwl_debugfs_ratetable_read(struct file *file, char __user *ubuf,
 		goto err;
 	}
 
+	found = false;
 	spin_lock_bh(&priv->sta_lock);
 	list_for_each_entry(sta_info, &priv->sta_list, list) {
 		sta = container_of((void *)sta_info, struct ieee80211_sta,
@@ -1159,8 +1160,7 @@ static ssize_t mwl_debugfs_ratetable_read(struct file *file, char __user *ubuf,
 
 		idx++;
 		rate_idx += (2 * sizeof(__le32));
-		if (idx < SYSADPT_MAX_RATE_ADAPT_RATES)
-			rate_info = le32_to_cpu(*(__le32 *)rate_idx);
+		rate_info = le32_to_cpu(*(__le32 *)rate_idx);
 	}
 
 	kfree(rate_table);
@@ -1305,6 +1305,27 @@ err:
 	return ret;
 }
 
+/* Like utils_find_sta_by_aid(), but the caller holds sta_lock and keeps it
+ * for as long as it uses the station.
+ */
+static struct mwl_sta *mwl_debugfs_find_sta_locked(struct mwl_priv *priv,
+						   u16 aid)
+{
+	struct mwl_sta *sta_info;
+	struct ieee80211_sta *sta;
+
+	lockdep_assert_held(&priv->sta_lock);
+
+	list_for_each_entry(sta_info, &priv->sta_list, list) {
+		sta = container_of((void *)sta_info, struct ieee80211_sta,
+				   drv_priv);
+		if (sta->aid == aid)
+			return sta_info;
+	}
+
+	return NULL;
+}
+
 static ssize_t mwl_debugfs_ba_hist_read(struct file *file, char __user *ubuf,
 					size_t count, loff_t *ppos)
 {
@@ -1315,9 +1336,6 @@ static ssize_t mwl_debugfs_ba_hist_read(struct file *file, char __user *ubuf,
 	int len = 0;
 	struct mwl_sta *sta_info;
 	struct mwl_tx_ba_stats *ba_stats;
-	bool found = false;
-	u16 stnid = 0;
-	u8 type = 0;
 	u32 i, data;
 	u32 baholecnt, baexpcnt, bmap0cnt, nobacnt;
 	u8 bmap0flag, nobaflag;
@@ -1330,32 +1348,18 @@ static ssize_t mwl_debugfs_ba_hist_read(struct file *file, char __user *ubuf,
 	if (!p)
 		return -ENOMEM;
 
-	/* The accounting path writes the histogram, and it is freed with the
-	 * station, under sta_lock. Formatting it takes a while, so work on a
-	 * copy.
+	/* The accounting path writes the histogram, and a write to this
+	 * file frees it, under sta_lock.
 	 */
-	ba_stats = kmalloc_array(ACNT_BA_SIZE, sizeof(*ba_stats), GFP_KERNEL);
-	if (!ba_stats) {
-		ret = -ENOMEM;
-		goto err;
-	}
-
 	spin_lock_bh(&priv->sta_lock);
-	sta_info = utils_find_sta_by_aid(priv, priv->ba_aid);
+	sta_info = mwl_debugfs_find_sta_locked(priv, priv->ba_aid);
 	if (sta_info && sta_info->ba_hist.enable &&
 	    sta_info->ba_hist.ba_stats) {
-		memcpy(ba_stats, sta_info->ba_hist.ba_stats,
-		       ACNT_BA_SIZE * sizeof(*ba_stats));
-		stnid = sta_info->stnid;
-		type = sta_info->ba_hist.type;
-		found = true;
-	}
-	spin_unlock_bh(&priv->sta_lock);
-
-	if (found) {
+		ba_stats = sta_info->ba_hist.ba_stats;
 		len += scnprintf(p + len, size - len,
 				 "BA histogram aid: %d, stnid: %d type: %s\n",
-				 priv->ba_aid, stnid, type ? "MU" : "SU");
+				 priv->ba_aid, sta_info->stnid,
+				 sta_info->ba_hist.type ? "MU" : "SU");
 		len += scnprintf(p + len, size - len, "%8s,%8s,%8s,%8s\n",
 				 "BAhole", "Expect", "Bmap0", "NoBA");
 		baholecnt = 0;
@@ -1409,11 +1413,10 @@ static ssize_t mwl_debugfs_ba_hist_read(struct file *file, char __user *ubuf,
 				 "No BA histogram for sta aid: %d\n",
 				 priv->ba_aid);
 	}
+	spin_unlock_bh(&priv->sta_lock);
 
 	ret = simple_read_from_buffer(ubuf, count, ppos, p, len);
 
-	kfree(ba_stats);
-err:
 	kvfree(p);
 	return ret;
 }
@@ -1459,7 +1462,7 @@ static ssize_t mwl_debugfs_ba_hist_write(struct file *file,
 
 	spin_lock_bh(&priv->sta_lock);
 	if (priv->ba_aid) {
-		sta_info = utils_find_sta_by_aid(priv, priv->ba_aid);
+		sta_info = mwl_debugfs_find_sta_locked(priv, priv->ba_aid);
 		if (sta_info) {
 			sta_info->ba_hist.enable = false;
 			old_stats = sta_info->ba_hist.ba_stats;
@@ -1467,8 +1470,11 @@ static ssize_t mwl_debugfs_ba_hist_write(struct file *file,
 		}
 	}
 	priv->ba_aid = 0;
-	sta_info = utils_find_sta_by_aid(priv, sta_aid);
+	sta_info = mwl_debugfs_find_sta_locked(priv, sta_aid);
 	if (sta_info) {
+		/* The same station may have been selected before. */
+		kfree(old_stats);
+		old_stats = sta_info->ba_hist.ba_stats;
 		sta_info->ba_hist.ba_stats = ba_stats;
 		sta_info->ba_hist.index = 0;
 		sta_info->ba_hist.enable = true;
