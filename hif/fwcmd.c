@@ -567,12 +567,9 @@ static int mwl_fwcmd_set_ap_beacon(struct mwl_priv *priv,
 	struct hostcmd_cmd_ap_beacon *pcmd = priv->pcmd_buf;
 	struct ds_params *phy_ds_param_set;
 
-	/* wmm structure of start command is defined less one byte,
-	 * due to following field country is not used, add byte one
-	 * to bypass the check.
-	 */
+	/* A WMM parameter element is exactly the size of wmm_param. */
 	if (mwl_vif->beacon_info.ie_wmm_len >
-	    (sizeof(pcmd->start_cmd.wmm_param) + 1))
+	    sizeof(pcmd->start_cmd.wmm_param))
 		goto ielenerr;
 
 	if (mwl_vif->beacon_info.ie_wpa_len > sizeof(pcmd->start_cmd.wpa_ie))
