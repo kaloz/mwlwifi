@@ -463,8 +463,6 @@ static void pcie_pfu_tx_done(struct mwl_priv *priv)
 int pcie_8997_tx_init(struct ieee80211_hw *hw)
 {
 	struct mwl_priv *priv = hw->priv;
-	struct sk_buff skb;
-	struct ieee80211_tx_info *tx_info = IEEE80211_SKB_CB(&skb);
 	int rc;
 
 	/* Fields after the driver's own data are still used: the vif by
@@ -473,14 +471,6 @@ int pcie_8997_tx_init(struct ieee80211_hw *hw)
 	BUILD_BUG_ON(sizeof(struct pcie_tx_ctrl) >
 		     offsetof(struct ieee80211_tx_info, control.vif) -
 		     offsetof(struct ieee80211_tx_info, driver_data));
-
-	if (sizeof(struct pcie_tx_ctrl) >
-	    sizeof(tx_info->driver_data)) {
-		wiphy_err(hw->wiphy, "driver data is not enough: %zu (%zu)\n",
-			  sizeof(struct pcie_tx_ctrl),
-			  sizeof(tx_info->driver_data));
-		return -ENOMEM;
-	}
 
 
 	rc = pcie_txbd_ring_create(priv);
