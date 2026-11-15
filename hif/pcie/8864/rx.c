@@ -427,7 +427,7 @@ int pcie_8864_poll_napi(struct napi_struct *napi, int budget)
 			* Measure of MMIC failure.
 			*/
 			if ((status->flag & RX_FLAG_MMIC_ERROR) &&
-			    skb_tailroom(prx_skb) >= pkt_len + 4) {
+			    pkt_len + 4 <= desc->rx_buf_size) {
 				struct pcie_dma_data *dma_data;
 
 				dma_data = (struct pcie_dma_data *)
