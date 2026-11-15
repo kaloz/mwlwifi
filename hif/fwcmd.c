@@ -815,8 +815,8 @@ static int mwl_fwcmd_encryption_set_cmd_info(struct hostcmd_cmd_set_key *cmd,
 	return 0;
 }
 
-const struct hostcmd_get_hw_spec
-*mwl_fwcmd_get_hw_specs(struct ieee80211_hw *hw)
+int mwl_fwcmd_get_hw_specs(struct ieee80211_hw *hw,
+			   struct hostcmd_get_hw_spec *spec)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct hostcmd_cmd_get_hw_spec *pcmd;
@@ -837,7 +837,7 @@ const struct hostcmd_get_hw_spec
 		if (retry++ > MAX_WAIT_GET_HW_SPECS_ITERATONS) {
 			wiphy_err(hw->wiphy, "can't get hw specs\n");
 			mutex_unlock(&priv->fwcmd_mutex);
-			return NULL;
+			return -EIO;
 		}
 
 		msleep(1000);
@@ -845,10 +845,14 @@ const struct hostcmd_get_hw_spec
 			    "repeat command = %p\n", pcmd);
 	}
 
+	/* Copy the result out: the command buffer is reused by the next
+	 * command once the mutex is released.
+	 */
+	memcpy(spec, &pcmd->hw_spec, sizeof(*spec));
 	memcpy(&priv->hw_spec, &pcmd->hw_spec, sizeof(priv->hw_spec));
 	mutex_unlock(&priv->fwcmd_mutex);
 
-	return &priv->hw_spec;
+	return 0;
 }
 
 int mwl_fwcmd_set_hw_specs(struct ieee80211_hw *hw,
@@ -1085,8 +1089,7 @@ int mwl_fwcmd_max_tx_power(struct ieee80211_hw *hw,
 	if ((priv->powinited & MWL_POWER_INIT_2) == 0) {
 		rc = mwl_fwcmd_get_tx_powers(priv, priv->max_tx_pow,
 					     HOSTCMD_ACT_GEN_GET_LIST,
-					     channel->hw_value, band,
-					     width, sub_ch);
+					     channel->hw_value, band, width, sub_ch);
 		if (rc)
 			return rc;
 		priv->powinited |= MWL_POWER_INIT_2;
@@ -1095,8 +1098,7 @@ int mwl_fwcmd_max_tx_power(struct ieee80211_hw *hw,
 	if ((priv->powinited & MWL_POWER_INIT_1) == 0) {
 		rc = mwl_fwcmd_get_tx_powers(priv, priv->target_powers,
 					     HOSTCMD_ACT_GEN_GET_LIST,
-					     channel->hw_value, band,
-					     width, sub_ch);
+					     channel->hw_value, band, width, sub_ch);
 		if (rc)
 			return rc;
 		priv->powinited |= MWL_POWER_INIT_1;
@@ -1215,8 +1217,7 @@ int mwl_fwcmd_tx_power(struct ieee80211_hw *hw,
 	if ((priv->powinited & MWL_POWER_INIT_2) == 0) {
 		rc = mwl_fwcmd_get_tx_powers(priv, priv->max_tx_pow,
 					     HOSTCMD_ACT_GEN_GET_LIST,
-					     channel->hw_value, band,
-					     width, sub_ch);
+					     channel->hw_value, band, width, sub_ch);
 		if (rc)
 			return rc;
 
@@ -1226,8 +1227,7 @@ int mwl_fwcmd_tx_power(struct ieee80211_hw *hw,
 	if ((priv->powinited & MWL_POWER_INIT_1) == 0) {
 		rc = mwl_fwcmd_get_tx_powers(priv, priv->target_powers,
 					     HOSTCMD_ACT_GEN_GET_LIST,
-					     channel->hw_value, band,
-					     width, sub_ch);
+					     channel->hw_value, band, width, sub_ch);
 		if (rc)
 			return rc;
 
