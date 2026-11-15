@@ -152,7 +152,8 @@ int mwl_thermal_register(struct mwl_priv *priv)
 	priv->cdev = cdev;
 	priv->quiet_period = SYSADPT_QUIET_PERIOD_DEFAULT;
 
-	if (!IS_ENABLED(CONFIG_HWMON))
+	/* HWMON may be a module when this driver is built in. */
+	if (!IS_REACHABLE(CONFIG_HWMON))
 		return 0;
 
 	hwmon_dev =
@@ -179,9 +180,10 @@ err_cooling_destroy:
 
 void mwl_thermal_unregister(struct mwl_priv *priv)
 {
-	if (priv->chip_type != MWL8897)
+	if (!priv->cdev)
 		return;
 
 	sysfs_remove_link(&priv->dev->kobj, "cooling_device");
 	thermal_cooling_device_unregister(priv->cdev);
+	priv->cdev = NULL;
 }
