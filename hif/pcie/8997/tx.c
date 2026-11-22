@@ -629,9 +629,13 @@ void pcie_8997_tx_xmit(struct ieee80211_hw *hw,
 	}
 
 	if (tx_info->flags & IEEE80211_TX_CTL_ASSIGN_SEQ) {
+		unsigned long flags;
+
 		wh->seq_ctrl &= cpu_to_le16(IEEE80211_SCTL_FRAG);
+		spin_lock_irqsave(&mwl_vif->seqno_lock, flags);
 		wh->seq_ctrl |= cpu_to_le16(mwl_vif->seqno);
 		mwl_vif->seqno += 0x10;
+		spin_unlock_irqrestore(&mwl_vif->seqno_lock, flags);
 	}
 
 	/* Setup firmware control bit fields for each frame type. */

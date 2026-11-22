@@ -21,6 +21,8 @@
 #include <linux/interrupt.h>
 #include <linux/firmware.h>
 #include <linux/of.h>
+#include <linux/workqueue.h>
+#include <linux/hrtimer.h>
 #include <net/mac80211.h>
 
 #include "hif/hif.h"
@@ -186,6 +188,7 @@ struct mwl_tx_pwr_tbl {
  * set bitrates (.14).  The client power save and the beacons go to mac80211.
  */
 #define MWL_OPEN_FW_MIN		14
+
 struct mwl_hw_data {
 	u32 fw_release_num;          /* MajNbr:MinNbr:SubMin:PatchLevel */
 	u8 hw_version;               /* plain number indicating version */
@@ -302,7 +305,15 @@ struct mwl_priv {
 		struct list_head vif_list;   /* List of interfaces.         */
 	} ____cacheline_aligned_in_smp;
 
+	/* Hardware TSF tracking for TBTT-aligned software beacons. */
+	struct delayed_work tsf_work;
+	s64 tsf_off_us;              /* hw TSF - ktime (us)                 */
+	s64 tsf_cand_us;             /* pending offset after a large step   */
+	u64 tsf_rtt_avg_ns;          /* usual TSF read round trip (EWMA)    */
+	bool tsf_valid;
 	bool open_fw;                /* 88W8864 on the open firmware (MWL_OPEN_FW_MIN+) */
+	u32 txs_ack, txs_noack, txs_timeout, txs_report;
+
 	struct {
 		spinlock_t sta_lock;         /* for private sta info        */
 		struct list_head sta_list;   /* List of stations            */
@@ -439,7 +450,26 @@ struct mwl_vif {
 	bool set_beacon;
 	int basic_rate_idx;
 	u8 broadcast_ssid;
+	/* Software (driver-side) beacon TX - see mwl_beacon_timer(). */
+	struct ieee80211_hw *hw;
+	struct hrtimer beacon_timer;
+	bool beacon_enabled;
+	u16 beacon_seqno;            /* beacons only, owned by the timer */
+	struct sk_buff_head bcq;     /* group data held until the DTIM beacon */
+	spinlock_t seqno_lock;       /* protects seqno */
 };
+
+/* AP group-addressed data: with software beacons the driver holds it until
+ * the DTIM beacon (mwl_bcq_hold()) and sends it typed as management
+ */
+static inline bool mwl_tx_is_ap_group_data(struct ieee80211_tx_info *info,
+					   struct ieee80211_hdr *hdr)
+{
+	return info->control.vif &&
+	       info->control.vif->type == NL80211_IFTYPE_AP &&
+	       ieee80211_is_data(hdr->frame_control) &&
+	       is_multicast_ether_addr(hdr->addr1);
+}
 
 struct mwl_tx_info {
 	unsigned long start_time;

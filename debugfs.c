@@ -391,6 +391,10 @@ err_get_hw_specs:
 	len += scnprintf(p + len, size - len, "firmware version: 0x%08x\n",
 			 priv->hw_data.fw_release_num);
 	len += scnprintf(p + len, size - len,
+			 "tx status: reports %u ack %u noack %u timeout %u\n",
+			 priv->txs_report, priv->txs_ack, priv->txs_noack,
+			 priv->txs_timeout);
+	len += scnprintf(p + len, size - len,
 			 "power table loaded from dts: %s\n",
 			 priv->forbidden_setting ? "no" : "yes");
 	len += scnprintf(p + len, size - len, "firmware region code: 0x%x\n",

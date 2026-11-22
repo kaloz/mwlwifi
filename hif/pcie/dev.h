@@ -153,6 +153,26 @@ struct pcie_tx_hndl {
 	struct sk_buff *psk_buff;
 	struct pcie_tx_desc *pdesc;
 	struct pcie_tx_hndl *pnext;
+	u16 txs_cookie;              /* 0: no status requested, else cookie + 1 */
+};
+
+/* per-frame TX status from the open-source 88W8864 firmware (open_fw): the
+ * frame's descriptor carries a request (reserved = 1 | cookie << 8); a later
+ * returned descriptor carries the report in its status word at offset 48:
+ * bit 31 valid, bit 0 acknowledged, bits 8-15 retries, bits 16-23 the cookie
+ * of the reported frame (the bytes before offset 48 do not reach the host).
+ */
+#define PCIE_TXS_SLOTS          256
+#define PCIE_TXS_DESC_OFF       48   /* status word in the tx descriptor */
+#define PCIE_TXS_VALID          0x80000000
+#define PCIE_TXS_ACK            0x00000001
+
+struct pcie_txs_slot {
+	struct sk_buff *skb;         /* parked until its report */
+	unsigned long since;
+	u32 status;                  /* report seen before the frame was parked */
+	bool inflight;
+	bool have_status;
 };
 
 /* Receive rate information constants */
@@ -598,6 +618,8 @@ struct pcie_priv {
 	/* various descriptor data */
 	/* for tx descriptor data  */
 	spinlock_t tx_desc_lock ____cacheline_aligned_in_smp;
+	struct pcie_txs_slot txs[PCIE_TXS_SLOTS];
+	u8 txs_next;
 	struct pcie_desc_data desc_data[PCIE_NUM_OF_DESC_DATA];
 	/* number of descriptors owned by fw at any one time */
 	int fw_desc_cnt[PCIE_NUM_OF_DESC_DATA];

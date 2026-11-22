@@ -2155,8 +2155,110 @@ int mwl_fwcmd_bss_start(struct ieee80211_hw *hw,
 	return 0;
 }
 
-int mwl_fwcmd_set_beacon(struct ieee80211_hw *hw,
-			 struct ieee80211_vif *vif, u8 *beacon, int len)
+/* Basic and operational rate sets of the beacon's Supported / Extended
+ * Supported Rates elements, for the AP_BEACON command.
+ */
+static void mwl_fwcmd_beacon_rates(const u8 *ies, int ies_len,
+				   u8 *b_rate_set, u8 *op_rate_set)
+{
+	static const u8 eids[] = { WLAN_EID_SUPP_RATES,
+				   WLAN_EID_EXT_SUPP_RATES };
+	int bi = 0, oi = 0, e, i;
+	const u8 *ie;
+
+	for (e = 0; e < ARRAY_SIZE(eids); e++) {
+		ie = cfg80211_find_ie(eids[e], ies, ies_len);
+		if (!ie)
+			continue;
+		for (i = 0; i < ie[1]; i++) {
+			u8 rate = ie[2 + i];
+
+			if ((rate & 0x80) && bi < SYSADPT_MAX_DATA_RATES_G)
+				b_rate_set[bi++] = rate & 0x7f;
+			if (oi < SYSADPT_MAX_DATA_RATES_G)
+				op_rate_set[oi++] = rate & 0x7f;
+		}
+	}
+}
+
+/* Register the BSS MAC in firmware WITHOUT forging the beacon IEs.
+ *
+ * Sends AP_BEACON (0x1101) with an empty IE body - no RSN/RSNX/WMM/rates/
+ * country - to register the BSS MAC and its per-macid TX context in the
+ * hardware ACK filter.  The real beacon is transmitted by the driver
+ * (mwl_beacon_timer()) straight from the mac80211-built skb, so every IE
+ * mac80211 produces - RSN, RSNX (SAE H2E), MDE, ... - is carried verbatim.
+ *
+ * This replaces the legacy forge chain (parse_beacon -> set_ies ->
+ * set_wsc_ie -> set_ap_beacon -> spectrum/power/country), which hand-copies
+ * each element into the fixed start_cmd layout and must be extended by hand
+ * for every new IE.
+ *
+ * bcn_period (88W8864 stock fw 2c5b422c, checked over the air):
+ *  - beacon_int: the firmware emits its own empty-IE beacon (ESS only,
+ *    no RSN) every interval, racing the software beacon;
+ *  - 0: BSS_START is refused (the firmware checks bcn_period and
+ *    dtim_period), only the last registered BSS gets unicast;
+ *  - 0xFFFF: every BSS stays reachable and the firmware beacon drops to
+ *    one per ~64 s (base TBTT min(1000 TU, periods), per BSS base << k).
+ */
+static int mwl_fwcmd_register_bss(struct mwl_priv *priv,
+				  struct mwl_vif *mwl_vif,
+				  struct ieee80211_bss_conf *bss_conf,
+				  u16 cap_info, const u8 *ies, int ies_len)
+{
+	struct hostcmd_cmd_ap_beacon *pcmd;
+	struct ds_params *phy_ds_param_set;
+
+	pcmd = (struct hostcmd_cmd_ap_beacon *)&priv->pcmd_buf[0];
+
+	mutex_lock(&priv->fwcmd_mutex);
+
+	memset(pcmd, 0x00, sizeof(*pcmd));
+	pcmd->cmd_hdr.cmd = cpu_to_le16(HOSTCMD_CMD_AP_BEACON);
+	pcmd->cmd_hdr.len = cpu_to_le16(sizeof(*pcmd));
+	pcmd->cmd_hdr.macid = mwl_vif->macid;
+
+	ether_addr_copy(pcmd->start_cmd.sta_mac_addr, mwl_vif->bssid);
+	memcpy(pcmd->start_cmd.ssid, bss_conf->vif->cfg.ssid, bss_conf->vif->cfg.ssid_len);
+	if (priv->chip_type == MWL8997)
+		ether_addr_copy(pcmd->start_cmd.bssid, mwl_vif->bssid);
+	pcmd->start_cmd.bss_type = 1;
+	pcmd->start_cmd.bcn_period = cpu_to_le16(0xFFFF);
+	pcmd->start_cmd.dtim_period = bss_conf->dtim_period;
+
+	phy_ds_param_set = &pcmd->start_cmd.phy_param_set.ds_param_set;
+	phy_ds_param_set->elem_id = WLAN_EID_DS_PARAMS;
+	phy_ds_param_set->len = sizeof(phy_ds_param_set->current_chnl);
+	phy_ds_param_set->current_chnl = bss_conf->chanreq.oper.chan->hw_value;
+
+	/* Not IEs: BSS parameters the firmware uses itself (preamble/slot
+	 * time, basic and operational rates for mgmt/multicast and rate
+	 * adaptation).
+	 */
+	pcmd->start_cmd.probe_delay = cpu_to_le16(10);
+	pcmd->start_cmd.cap_info = cpu_to_le16(cap_info);
+	mwl_fwcmd_beacon_rates(ies, ies_len, pcmd->start_cmd.b_rate_set,
+			       pcmd->start_cmd.op_rate_set);
+
+	if (mwl_hif_exec_cmd(priv->hw, HOSTCMD_CMD_AP_BEACON)) {
+		mutex_unlock(&priv->fwcmd_mutex);
+		return -EIO;
+	}
+
+	mutex_unlock(&priv->fwcmd_mutex);
+
+	return 0;
+}
+
+/* Firmware-built beacons: the beacon IEs are copied into the firmware
+ * command layout and the firmware beacons on its own.  Used when the
+ * firmware runs its own client power save: the stock firmware of the chips
+ * other than the 88W8864.
+ */
+static int mwl_fwcmd_set_beacon_legacy(struct ieee80211_hw *hw,
+				       struct ieee80211_vif *vif,
+				       u8 *beacon, int len)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct mwl_vif *mwl_vif;
@@ -2205,6 +2307,60 @@ err:
 	b_inf->valid = false;
 
 	return -EIO;
+}
+
+int mwl_fwcmd_set_beacon(struct ieee80211_hw *hw,
+			 struct ieee80211_vif *vif, u8 *beacon, int len)
+{
+	struct mwl_priv *priv = hw->priv;
+	struct mwl_vif *mwl_vif = mwl_dev_get_vif(vif);
+	struct ieee80211_mgmt *mgmt = (struct ieee80211_mgmt *)beacon;
+	int baselen = offsetof(struct ieee80211_mgmt, u.beacon.variable);
+	struct beacon_info *b_inf;
+	const u8 *ies, *pwr, *country;
+	int ies_len, rc;
+	u16 cap;
+
+	if (!priv->open_fw)
+		return mwl_fwcmd_set_beacon_legacy(hw, vif, beacon, len);
+
+	if (len < baselen)
+		return -EINVAL;
+
+	cap = le16_to_cpu(mgmt->u.beacon.capab_info);
+	ies = mgmt->u.beacon.variable;
+	ies_len = len - baselen;
+
+	rc = mwl_fwcmd_register_bss(priv, mwl_vif, &vif->bss_conf,
+				    cap, ies, ies_len);
+	if (rc)
+		return rc;
+
+	/* Regulatory / 802.11h state the firmware enforces on TX. */
+	rc = mwl_fwcmd_set_spectrum_mgmt(priv,
+					 !!(cap & WLAN_CAPABILITY_SPECTRUM_MGMT));
+	if (rc)
+		return rc;
+
+	pwr = cfg80211_find_ie(WLAN_EID_PWR_CONSTRAINT, ies, ies_len);
+	if (pwr && pwr[1] == 1) {
+		rc = mwl_fwcmd_set_power_constraint(priv, pwr[2]);
+		if (rc)
+			return rc;
+	}
+
+	/* set_country_code() reads the Country IE through beacon_info;
+	 * point it at the mac80211 beacon for the duration of the call.
+	 */
+	b_inf = &mwl_vif->beacon_info;
+	country = cfg80211_find_ie(WLAN_EID_COUNTRY, ies, ies_len);
+	b_inf->ie_country_ptr = (u8 *)country;
+	b_inf->ie_country_len = country ? country[1] + 2 : 0;
+	rc = mwl_fwcmd_set_country_code(priv, mwl_vif, &vif->bss_conf);
+	b_inf->ie_country_ptr = NULL;
+	b_inf->ie_country_len = 0;
+
+	return rc;
 }
 
 int mwl_fwcmd_set_new_stn_add(struct ieee80211_hw *hw,

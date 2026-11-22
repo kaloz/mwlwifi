@@ -87,6 +87,157 @@ static void mwl_get_rateinfo(struct mwl_priv *priv, u8 *addr,
 	kfree(rate_table);
 }
 
+#define MWL_BCQ_MAX	512
+
+/* Software beacons must go out at TBTT (TSF multiple of the beacon
+ * interval): power-save clients wake up then and drop the AP after a few
+ * missed beacons.
+ *
+ * 88W8864: the free-running 1 MHz TSF the hardware stamps into beacons is
+ * at chip address 0x8000A600 (low word, high word at +4), read through
+ * MEM_ADDR_ACCESS.  Other chips: address unknown, beacons stay unaligned
+ * (do not guess - reading unmapped registers hangs the chip).
+ *
+ * The MEM_ADDR_ACCESS round trip is ~9 ms, but the firmware samples the
+ * TSF at a fixed point inside it: the offset is stable to ~10 us and its
+ * constant bias is part of the lead below.  Samples whose round trip is
+ * well above the usual one (preempted host, busy firmware) are dropped.
+ *
+ * Measured on 88W8864: a beacon handed to the firmware leaves ~4.5 ms
+ * later (then ~1.4 ms per extra BSS at 1 Mb/s), and beacons queued right
+ * at the firmware's own TBTT get re-sent several times, hence the lead.
+ */
+#define MWL8864_TSF_ADDR	0x8000A600
+#define MWL_TSF_RTT_SLACK_NS	(2 * NSEC_PER_MSEC)
+#define MWL_TSF_MAX_STEP_US	1000
+
+static bool bcn_tbtt_align = true;
+module_param(bcn_tbtt_align, bool, 0644);
+MODULE_PARM_DESC(bcn_tbtt_align, "align software beacons to TBTT (88W8864)");
+
+static int bcn_lead_us = 4000;
+module_param(bcn_lead_us, int, 0644);
+MODULE_PARM_DESC(bcn_lead_us, "queue software beacons this many us before TBTT");
+
+/* One TSF sample: offset (TSF - CLOCK_MONOTONIC, us) and the round trip
+ * of the firmware command, which bounds its error.
+ */
+static int mwl_tsf_sample(struct mwl_priv *priv, s64 *off, u64 *rtt)
+{
+	u32 val[2] = { 0, 0 };
+	u64 t1, t2;
+
+	t1 = ktime_get_ns();
+	if (mwl_fwcmd_get_addr_value(priv->hw, MWL8864_TSF_ADDR, 2, val,
+				     WL_GET))
+		return -EIO;
+	t2 = ktime_get_ns();
+
+	/* low word about to wrap: low and high may straddle it */
+	if (val[0] >= 0xFFF00000)
+		return -EAGAIN;
+
+	*off = (s64)(((u64)val[1] << 32) | val[0]) -
+	       (s64)div_u64(t1 + t2, 2000);
+	*rtt = t2 - t1;
+	return 0;
+}
+
+static void mwl_tsf_sync_work(struct work_struct *work)
+{
+	struct mwl_priv *priv = container_of(work, struct mwl_priv,
+					     tsf_work.work);
+	u64 rtt, best_rtt = U64_MAX;
+	s64 off, best = 0;
+	int i;
+
+	if (!bcn_tbtt_align || !priv->open_fw) {
+		WRITE_ONCE(priv->tsf_valid, false);
+		goto out;
+	}
+
+	/* keep the sample with the shortest command round trip */
+	for (i = 0; i < 3; i++) {
+		if (!mwl_tsf_sample(priv, &off, &rtt) && rtt < best_rtt) {
+			best_rtt = rtt;
+			best = off;
+		}
+	}
+	if (best_rtt == U64_MAX)
+		goto out;
+	/* track the usual round trip (EWMA, 1/8) and drop clear outliers */
+	if (!priv->tsf_rtt_avg_ns)
+		priv->tsf_rtt_avg_ns = best_rtt;
+	if (best_rtt > priv->tsf_rtt_avg_ns + MWL_TSF_RTT_SLACK_NS)
+		goto out;		/* keep the previous offset */
+	priv->tsf_rtt_avg_ns = priv->tsf_rtt_avg_ns -
+			       (priv->tsf_rtt_avg_ns >> 3) + (best_rtt >> 3);
+
+	/* TSF vs. host clock drift is a few ppm: a step larger than 1 ms
+	 * is either a glitch or a real TSF reset; accept it only once it
+	 * is seen twice in a row.
+	 */
+	if (priv->tsf_valid &&
+	    abs(best - priv->tsf_off_us) > MWL_TSF_MAX_STEP_US &&
+	    abs(best - priv->tsf_cand_us) > MWL_TSF_MAX_STEP_US) {
+		priv->tsf_cand_us = best;
+		goto out;
+	}
+
+	WRITE_ONCE(priv->tsf_off_us, best);
+	priv->tsf_cand_us = best;
+	WRITE_ONCE(priv->tsf_valid, true);
+out:
+	schedule_delayed_work(&priv->tsf_work, HZ);
+}
+
+/* Next beacon time (CLOCK_MONOTONIC): the next TBTT minus the lead when
+ * the TSF is known, else one interval from now.
+ */
+static ktime_t mwl_next_beacon(struct mwl_priv *priv, u16 beacon_int)
+{
+	u64 bi_us = (u64)(beacon_int ? beacon_int : 100) * 1024;
+	s64 now_us = ktime_to_us(ktime_get());
+	s64 off, tsf, next;
+
+	if (!READ_ONCE(priv->tsf_valid))
+		return ktime_add_us(ktime_get(), bi_us);
+
+	off = READ_ONCE(priv->tsf_off_us);
+	tsf = now_us + off;
+	next = (s64)(div64_u64((u64)tsf, bi_us) + 1) * bi_us;
+	next -= bcn_lead_us;
+	if (next - tsf < 1000)		/* too close: take the following one */
+		next += bi_us;
+
+	return ns_to_ktime((next - off) * NSEC_PER_USEC);
+}
+
+/* The firmware would buffer AP group-addressed data until its own DTIM,
+ * which never comes in time with the maximum bcn_period.  Hold it here
+ * instead and release it right after the DTIM software beacon, the way
+ * the firmware did with its own beacons.
+ */
+static bool mwl_bcq_hold(struct sk_buff *skb)
+{
+	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
+	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
+	struct mwl_vif *mwl_vif;
+
+	if (!mwl_tx_is_ap_group_data(info, hdr))
+		return false;
+
+	mwl_vif = mwl_dev_get_vif(info->control.vif);
+	if (!mwl_vif->beacon_enabled)
+		return false;
+
+	if (skb_queue_len(&mwl_vif->bcq) >= MWL_BCQ_MAX)
+		dev_kfree_skb_any(skb_dequeue(&mwl_vif->bcq));
+	skb_queue_tail(&mwl_vif->bcq, skb);
+
+	return true;
+}
+
 static void mwl_mac80211_tx(struct ieee80211_hw *hw,
 			    struct ieee80211_tx_control *control,
 			    struct sk_buff *skb)
@@ -99,6 +250,9 @@ static void mwl_mac80211_tx(struct ieee80211_hw *hw,
 		dev_kfree_skb_any(skb);
 		return;
 	}
+
+	if (mwl_bcq_hold(skb))
+		return;
 
 	mwl_hif_tx_xmit(hw, control, skb);
 }
@@ -149,6 +303,12 @@ static int mwl_mac80211_start(struct ieee80211_hw *hw)
 			goto fwcmd_fail;
 	}
 
+	priv->tsf_valid = false;
+	priv->tsf_rtt_avg_ns = 0;
+	INIT_DELAYED_WORK(&priv->tsf_work, mwl_tsf_sync_work);
+	if (priv->open_fw)
+		schedule_delayed_work(&priv->tsf_work, 0);
+
 	ieee80211_wake_queues(hw);
 	return 0;
 
@@ -161,6 +321,10 @@ fwcmd_fail:
 
 static void mwl_mac80211_stop(struct ieee80211_hw *hw, bool suspend)
 {
+	struct mwl_priv *priv = hw->priv;
+
+	cancel_delayed_work_sync(&priv->tsf_work);
+	priv->tsf_valid = false;
 	mwl_fwcmd_radio_disable(hw);
 
 	ieee80211_stop_queues(hw);
@@ -173,6 +337,99 @@ static void mwl_mac80211_stop(struct ieee80211_hw *hw, bool suspend)
 
 	/* Return all skbs to mac80211 */
 	mwl_hif_tx_return_pkts(hw);
+}
+
+/* Software beacon TX.
+ *
+ * The firmware is kept from beaconing on its own (AP_BEACON with the
+ * maximum bcn_period, see mwl_fwcmd_register_bss()).  We fetch the beacon that
+ * mac80211 built - RSN/RSNX/WMM/country already in place - and transmit it
+ * verbatim as a management frame, then reschedule one beacon interval
+ * later.  No per-IE translation into the firmware command layout.
+ */
+static enum hrtimer_restart mwl_beacon_timer(struct hrtimer *timer)
+{
+	struct mwl_vif *mwl_vif =
+		container_of(timer, struct mwl_vif, beacon_timer);
+	struct ieee80211_hw *hw = mwl_vif->hw;
+	struct ieee80211_vif *vif =
+		container_of((void *)mwl_vif, struct ieee80211_vif, drv_priv);
+	struct mwl_priv *priv = hw->priv;
+	struct ieee80211_tx_control control = {};
+	struct ieee80211_mgmt *mgmt;
+	struct ieee80211_hdr *hdr;
+	struct sk_buff *skb;
+	const u8 *tim;
+	bool dtim = false;
+
+	if (!mwl_vif->beacon_enabled)
+		return HRTIMER_NORESTART;
+
+	/* Radio off: skip this beacon but keep the timer armed, otherwise
+	 * beaconing never resumes once the radio comes back on.
+	 */
+	if (!priv->radio_on)
+		goto resched;
+
+	/* CSA: the countdown runs on our beacons, not on the firmware's,
+	 * so finish the switch here (see mwl_mac80211_chnl_switch()).
+	 */
+	if (vif->bss_conf.csa_active &&
+	    ieee80211_beacon_cntdwn_is_complete(vif, 0)) {
+		mwl_vif->set_beacon = false;	/* re-register on new channel */
+		ieee80211_csa_finish(vif, 0);
+		goto resched;
+	}
+
+	skb = ieee80211_beacon_get(hw, vif, 0);
+	if (!skb)
+		goto resched;
+
+	/* Beacons get their own sequence counter: only this timer writes it,
+	 * so no locking against the data path is needed.
+	 */
+	IEEE80211_SKB_CB(skb)->flags &= ~IEEE80211_TX_CTL_ASSIGN_SEQ;
+	hdr = (struct ieee80211_hdr *)skb->data;
+	hdr->seq_ctrl = cpu_to_le16(mwl_vif->beacon_seqno);
+	mwl_vif->beacon_seqno += 0x10;
+
+	/* DTIM beacon: flag buffered group traffic in the TIM, then send it
+	 * right behind the beacon.
+	 */
+	mgmt = (struct ieee80211_mgmt *)skb->data;
+	tim = cfg80211_find_ie(WLAN_EID_TIM, mgmt->u.beacon.variable,
+			       skb->len - offsetof(struct ieee80211_mgmt,
+						   u.beacon.variable));
+	if (tim && tim[1] >= 3 && tim[2] == 0) {
+		dtim = true;
+		if (!skb_queue_empty(&mwl_vif->bcq))
+			((u8 *)tim)[4] |= 0x01;
+	}
+
+	mwl_hif_tx_xmit(hw, &control, skb);
+	if (dtim) {
+		struct sk_buff *bc;
+		int n = skb_queue_len(&mwl_vif->bcq);
+
+		while (n-- > 0 && (bc = skb_dequeue(&mwl_vif->bcq)))
+			mwl_hif_tx_xmit(hw, &control, bc);
+		/* group frames mac80211 held back for dozing stations */
+		while ((bc = ieee80211_get_buffered_bc(hw, vif)))
+			mwl_hif_tx_xmit(hw, &control, bc);
+	}
+
+resched:
+	hrtimer_set_expires(timer,
+			    mwl_next_beacon(priv, vif->bss_conf.beacon_int));
+	return HRTIMER_RESTART;
+}
+
+/* stop the software beacons of a BSS and drop the group data held for them */
+static void mwl_beacon_stop(struct mwl_vif *mwl_vif)
+{
+	mwl_vif->beacon_enabled = false;
+	hrtimer_cancel(&mwl_vif->beacon_timer);
+	skb_queue_purge(&mwl_vif->bcq);
 }
 
 static int mwl_mac80211_add_interface(struct ieee80211_hw *hw,
@@ -220,6 +477,14 @@ static int mwl_mac80211_add_interface(struct ieee80211_hw *hw,
 	mwl_vif->set_beacon = false;
 	mwl_vif->basic_rate_idx = 0;
 	mwl_vif->broadcast_ssid = 0xFF;
+	mwl_vif->hw = hw;
+	mwl_vif->beacon_enabled = false;
+	mwl_vif->beacon_seqno = 0;
+	skb_queue_head_init(&mwl_vif->bcq);
+	spin_lock_init(&mwl_vif->seqno_lock);
+	hrtimer_init(&mwl_vif->beacon_timer, CLOCK_MONOTONIC,
+		     HRTIMER_MODE_ABS_SOFT);
+	mwl_vif->beacon_timer.function = mwl_beacon_timer;
 
 	switch (vif->type) {
 	case NL80211_IFTYPE_AP:
@@ -292,6 +557,9 @@ static void mwl_mac80211_remove_interface(struct ieee80211_hw *hw,
 					  struct ieee80211_vif *vif)
 {
 	struct mwl_priv *priv = hw->priv;
+	struct mwl_vif *mwl_vif = mwl_dev_get_vif(vif);
+
+	mwl_beacon_stop(mwl_vif);
 
 	switch (vif->type) {
 	case NL80211_IFTYPE_AP:
@@ -481,8 +749,22 @@ static void mwl_mac80211_bss_info_changed_ap(struct ieee80211_hw *hw,
 		}
 	}
 
-	if (changed & BSS_CHANGED_BEACON_ENABLED)
+	if (!(changed & BSS_CHANGED_BEACON_ENABLED))
+		return;
+	if (!priv->open_fw) {
 		mwl_fwcmd_bss_start(hw, vif, info->enable_beacon);
+	} else if (info->enable_beacon) {
+		if (!mwl_fwcmd_bss_start(hw, vif, true)) {
+			mwl_vif->beacon_enabled = true;
+			hrtimer_start(&mwl_vif->beacon_timer,
+				      mwl_next_beacon(priv, info->beacon_int),
+				      HRTIMER_MODE_ABS_SOFT);
+		}
+	} else {
+		/* Stop the beacon work before the firmware BSS. */
+		mwl_beacon_stop(mwl_vif);
+		mwl_fwcmd_bss_start(hw, vif, false);
+	}
 }
 
 static void mwl_mac80211_bss_info_changed(struct ieee80211_hw *hw,
@@ -939,7 +1221,15 @@ static int mwl_mac80211_chnl_switch(struct ieee80211_hw *hw,
 				    struct ieee80211_vif *vif,
 				    struct ieee80211_channel_switch *ch_switch)
 {
+	struct mwl_priv *priv = hw->priv;
 	int rc = 0;
+
+	/* AP beacons are software beacons: the CSA countdown completes in
+	 * mwl_beacon_timer() and mac80211 changes the channel.  The firmware
+	 * switch would wait for its own beacons (~64 s apart).
+	 */
+	if (vif->type == NL80211_IFTYPE_AP && priv->open_fw)
+		return 0;
 
 	rc = mwl_fwcmd_set_switch_channel(hw, ch_switch);
 
