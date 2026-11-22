@@ -819,18 +819,12 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	ieee80211_hw_set(hw, SIGNAL_DBM);
 	ieee80211_hw_set(hw, HAS_RATE_CONTROL);
 
-	/* Ask mac80211 not to trigger PS mode
-	 * based on PM bit of incoming frames.
-	 */
-	ieee80211_hw_set(hw, AP_LINK_PS);
-
 	ieee80211_hw_set(hw, SUPPORTS_PER_STA_GTK);
 	ieee80211_hw_set(hw, MFP_CAPABLE);
 
 	hw->wiphy->flags |= WIPHY_FLAG_IBSS_RSN;
 	hw->wiphy->flags |= WIPHY_FLAG_HAS_CHANNEL_SWITCH;
 	hw->wiphy->flags |= WIPHY_FLAG_SUPPORTS_TDLS;
-	hw->wiphy->flags |= WIPHY_FLAG_AP_UAPSD;
 	if (priv->chip_type == MWL8964) {
 		hw->wiphy->cipher_suites = cipher_suites_8964;
 		hw->wiphy->n_cipher_suites = ARRAY_SIZE(cipher_suites_8964);
@@ -912,6 +906,27 @@ static int mwl_wl_init(struct mwl_priv *priv)
 		}
 		priv->open_fw = true;
 	}
+	wiphy_info(hw->wiphy, "beacons built by %s\n", priv->open_fw ?
+		   "mac80211 (open firmware), per-frame tx status from the firmware" :
+		   "the firmware");
+
+	/* With the open firmware, mac80211 builds the beacons (and so the
+	 * TIM), tracks dozing stations and buffers their frames.  With the
+	 * stock firmware of the other chips, the firmware keeps doing it.
+	 */
+	if (!priv->open_fw) {
+		ieee80211_hw_set(hw, AP_LINK_PS);
+		/* U-APSD needs end-of-service-period tx status we cannot report */
+		hw->wiphy->flags |= WIPHY_FLAG_AP_UAPSD;
+	} else {
+		/* Our software beacons go through the tx path and get a tx
+		 * status, which already shows them on monitor interfaces with
+		 * their sequence number: keep ieee80211_beacon_get() from adding
+		 * a second, unsequenced copy.
+		 */
+		ieee80211_hw_set(hw, BEACON_TX_STATUS);
+	}
+
 	SET_IEEE80211_PERM_ADDR(hw, priv->hw_data.mac_addr);
 
 	if (priv->chip_type == MWL8964) {
