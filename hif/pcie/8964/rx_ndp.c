@@ -433,6 +433,9 @@ static inline void pcie_rx_process_slow_data(struct mwl_priv *priv,
 
 		if (ieee80211_has_a4(wh->frame_control) &&
 		    !READ_ONCE(priv->wds_check)) {
+			/* Set the flag before queueing: the work clears it
+			 * and may run before this function continues.
+			 */
 			WRITE_ONCE(priv->wds_check, true);
 			ether_addr_copy(priv->wds_check_sta, wh->addr2);
 			ieee80211_queue_work(priv->hw, &priv->wds_check_handle);
@@ -504,12 +507,12 @@ int pcie_rx_poll_ndp(struct napi_struct *napi, int budget)
 	u32 ctrl, ctrl_case;
 	bool bad_mic;
 	u16 stnid;
-	u16 pktlen;
+	u32 pktlen;
+	u32 recheck;
+	bool pending = false;
 	struct rx_info *rx_info;
 	struct pcie_dma_data *dma_data;
 	u8 signal;
-	u32 recheck;
-	bool pending = false;
 
 	if (pcie_priv->data_tasks_killed) {
 		napi_complete(napi);
@@ -544,7 +547,7 @@ int pcie_rx_poll_ndp(struct napi_struct *napi, int budget)
 			pcie_priv->recheck_rxringdone++;
 			udelay(1);
 		}
-		/* Read the rest of the entry only after its index. */
+		/* Read the rest of the entry only after its user field. */
 		dma_rmb();
 		buf_idx = le32_to_cpu(prx_ring_done->user) & 0x3fff;
 		prx_ring_done->user = cpu_to_le32(0xdeadbeef);
@@ -662,7 +665,6 @@ out:
 			(MAX_RX_RING_DONE_SIZE - 1);
 		rx_cnt++;
 	}
-
 done:
 	rx_desc_head += rx_cnt;
 	if (rx_desc_head >= MAX_RX_RING_SEND_SIZE)

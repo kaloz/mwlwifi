@@ -556,6 +556,9 @@ static ssize_t mwl_debugfs_vif_read(struct file *file, char __user *ubuf,
 			  beacon_info->ie_rsn48_len, "RSN48:");
 		dump_data(p, size, &len, beacon_info->ie_mde_ptr,
 			  beacon_info->ie_mde_len, "MDE:");
+		/* ie_ht_ptr and ie_vht_ptr are write cursors while a beacon
+		 * is parsed, so dump the lists themselves.
+		 */
 		dump_data(p, size, &len, beacon_info->ie_list_ht,
 			  min_t(int, beacon_info->ie_ht_len,
 				sizeof(beacon_info->ie_list_ht)), "HT:");
