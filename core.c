@@ -910,11 +910,6 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	ieee80211_hw_set(hw, SIGNAL_DBM);
 	ieee80211_hw_set(hw, HAS_RATE_CONTROL);
 
-	/* Ask mac80211 not to trigger PS mode
-	 * based on PM bit of incoming frames.
-	 */
-	ieee80211_hw_set(hw, AP_LINK_PS);
-
 	ieee80211_hw_set(hw, SUPPORTS_PER_STA_GTK);
 	/* The fast path builds the same headers; TKIP keys, which need
 	 * the MIC from mac80211, keep using the slow path.
@@ -935,7 +930,6 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	hw->wiphy->flags |= WIPHY_FLAG_IBSS_RSN;
 	hw->wiphy->flags |= WIPHY_FLAG_HAS_CHANNEL_SWITCH;
 	hw->wiphy->flags |= WIPHY_FLAG_SUPPORTS_TDLS;
-	hw->wiphy->flags |= WIPHY_FLAG_AP_UAPSD;
 
 	/* mac80211 monitors the signal itself, as beacons aren't filtered. */
 	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_CQM_RSSI_LIST);
@@ -1017,6 +1011,7 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	 * and has no mesh.
 	 */
 	priv->open_fw = mwl_open_fw_at_least(priv, MWL_OPEN_FW_MIN);
+	priv->open_fw_null = mwl_open_fw_at_least(priv, MWL_OPEN_FW_NULL);
 	if (!priv->open_fw && mwl_open_fw_at_least(priv, 0)) {
 		wiphy_err(hw->wiphy,
 			  "open-source firmware 7.2.240.%u is too old, 7.2.240.%u or later is needed\n",
@@ -1025,6 +1020,24 @@ static int mwl_wl_init(struct mwl_priv *priv)
 		rc = -ENODEV;
 		goto err_open_fw;
 	}
+
+	/* With the open firmware, mac80211 builds the beacons (and so the
+	 * TIM), tracks dozing stations and buffers their frames.  With
+	 * Marvell's, the firmware keeps doing it.
+	 */
+	if (!priv->open_fw) {
+		ieee80211_hw_set(hw, AP_LINK_PS);
+		/* U-APSD needs end-of-service-period tx status we cannot report */
+		hw->wiphy->flags |= WIPHY_FLAG_AP_UAPSD;
+	} else {
+		/* Our software beacons go through the tx path and get a tx
+		 * status, which already shows them on monitor interfaces with
+		 * their sequence number: keep ieee80211_beacon_get() from adding
+		 * a second, unsequenced copy.
+		 */
+		ieee80211_hw_set(hw, BEACON_TX_STATUS);
+	}
+
 
 	/* An address from the device tree overrides the card's, as in
 	 * mt76; a card without a valid one gets a random address.

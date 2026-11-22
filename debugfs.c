@@ -293,6 +293,9 @@ static int mwl_debugfs_info_show(struct seq_file *s, void *data)
 		   mwl_hif_get_driver_version(priv->hw));
 	seq_printf(s, "firmware version: 0x%08x\n",
 		   priv->hw_data.fw_release_num);
+	seq_printf(s, "tx status: reports %u ack %u noack %u timeout %u\n",
+		   priv->txs_report, priv->txs_ack, priv->txs_noack,
+		   priv->txs_timeout);
 	seq_printf(s, "power table loaded from dts: %s\n",
 		   priv->forbidden_setting ? "no" : "yes");
 	seq_printf(s, "firmware region code: 0x%x\n",
