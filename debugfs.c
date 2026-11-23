@@ -1544,7 +1544,10 @@ static ssize_t mwl_debugfs_core_dump_read(struct file *file, char __user *ubuf,
 	}
 	memcpy(cd, buff, sizeof(*cd));
 
-	if (cd->num_regions > MAX_CORE_REGIONS) {
+	/* The chunk request carries the region index in the top nibble of
+	 * its context word, so only 16 regions can be addressed.
+	 */
+	if (cd->num_regions > min(MAX_CORE_REGIONS, 16)) {
 		wiphy_err(priv->hw->wiphy, "core dump: %d regions\n",
 			  cd->num_regions);
 		ret = -EIO;
