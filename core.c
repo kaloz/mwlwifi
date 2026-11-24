@@ -1043,6 +1043,7 @@ static void mwl_wl_deinit(struct mwl_priv *priv)
 		free_irq(priv->irq, hw);
 		priv->irq = -1;
 	}
+	priv->rmmod = true;
 	kfree(hw->wiphy->addresses);
 	hw->wiphy->addresses = NULL;
 	mwl_thermal_unregister(priv);
