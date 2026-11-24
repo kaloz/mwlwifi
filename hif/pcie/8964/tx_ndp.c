@@ -642,7 +642,13 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 
 			tx_que_priority = mwl_vif->macid * SYSADPT_MAX_TID;
 
-			if (da[ETH_ALEN - 1] == 0xff)
+			/* The firmware puts the queue's TID in the TKIP Michael
+			 * MIC header, but sends group frames without a QoS
+			 * header, so receivers check the MIC with priority 0.
+			 * Keep TKIP broadcast on the TID 0 queue.
+			 */
+			if (da[ETH_ALEN - 1] == 0xff &&
+			    !(k_conf && k_conf->cipher == WLAN_CIPHER_SUITE_TKIP))
 				tx_que_priority += 7;
 
 			if (ieee80211_has_a4(wh->frame_control)) {
