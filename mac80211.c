@@ -509,6 +509,16 @@ static void mwl_mac80211_bss_info_changed_ap(struct ieee80211_hw *hw,
 				dev_kfree_skb_any(skb);
 			}
 			mwl_vif->set_beacon = true;
+		} else {
+			/* Only the elements that changed, e.g. WSC when the
+			 * WPS push button is pressed.
+			 */
+			skb = ieee80211_beacon_get(hw, vif, 0);
+			if (skb) {
+				mwl_fwcmd_update_beacon(hw, vif, skb->data,
+							skb->len);
+				dev_kfree_skb_any(skb);
+			}
 		}
 	}
 

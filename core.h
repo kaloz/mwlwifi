@@ -373,6 +373,8 @@ struct mwl_priv {
 
 struct beacon_info {
 	bool valid;
+	/* of the elements the BSS has to be set up again for */
+	u32 crc;
 	u16 cap_info;
 	u8 power_constraint;
 	u8 b_rate_set[SYSADPT_MAX_DATA_RATES_G];
@@ -428,7 +430,14 @@ struct mwl_vif {
 	struct beacon_info beacon_info;
 	u8 *beacon_data;             /* copy of the template beacon_info points into */
 	bool set_beacon;
+	/* WSC element last given to the firmware, see
+	 * mwl_fwcmd_update_beacon()
+	 */
+	u8 wsc_ie[WSC_IE_MAX_LENGTH];
+	u8 wsc_ie_len;
 	int basic_rate_idx;
+	/* beacon_info.crc of the beacon the firmware has */
+	u32 beacon_crc;
 	u8 broadcast_ssid;
 };
 
