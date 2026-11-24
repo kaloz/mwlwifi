@@ -1071,6 +1071,7 @@ const struct hostcmd_get_hw_spec
 			    "repeat command = %p\n", pcmd);
 	}
 
+	memcpy(&priv->hw_spec, &pcmd->hw_spec, sizeof(priv->hw_spec));
 	mutex_unlock(&priv->fwcmd_mutex);
 
 	return &pcmd->hw_spec;
