@@ -719,7 +719,12 @@ static void mwl_wds_check_handle(struct work_struct *work)
 	struct mwl_sta *sta_info;
 	struct ieee80211_sta *sta;
 	bool wds_sta = false;
+	u8 addr[ETH_ALEN];
+	u8 macid = 0;
 
+	/* The station can be removed as soon as sta_lock is dropped, so
+	 * take what the firmware command needs while holding it.
+	 */
 	spin_lock_bh(&priv->sta_lock);
 	list_for_each_entry(sta_info, &priv->sta_list, list) {
 		if (sta_info->wds)
@@ -727,15 +732,32 @@ static void mwl_wds_check_handle(struct work_struct *work)
 		sta = container_of((void *)sta_info, struct ieee80211_sta,
 				   drv_priv);
 		if (ether_addr_equal(sta->addr, priv->wds_check_sta)) {
+			ether_addr_copy(addr, sta->addr);
+			macid = sta_info->mwl_vif->macid;
 			wds_sta = true;
 			break;
 		}
 	}
 	spin_unlock_bh(&priv->sta_lock);
 
-	if (wds_sta) {
-		mwl_fwcmd_set_new_stn_wds_sc4(priv->hw, sta->addr);
-		sta_info->wds = true;
+	/* Mark the station only once the firmware has taken it, so that a
+	 * later 4-address frame retries a failed command.
+	 */
+	if (wds_sta && mwl_fwcmd_set_new_stn_wds_sc4(priv->hw, macid, addr)) {
+		wiphy_warn_ratelimited(priv->hw->wiphy,
+				       "failed to set %pM as WDS station\n",
+				       addr);
+	} else if (wds_sta) {
+		spin_lock_bh(&priv->sta_lock);
+		list_for_each_entry(sta_info, &priv->sta_list, list) {
+			sta = container_of((void *)sta_info,
+					   struct ieee80211_sta, drv_priv);
+			if (ether_addr_equal(sta->addr, addr)) {
+				sta_info->wds = true;
+				break;
+			}
+		}
+		spin_unlock_bh(&priv->sta_lock);
 	}
 
 	priv->wds_check = false;
