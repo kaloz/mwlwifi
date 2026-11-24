@@ -1919,9 +1919,15 @@ static void pcie_remove(struct pci_dev *pdev)
 	struct ieee80211_hw *hw = pci_get_drvdata(pdev);
 	struct mwl_priv *priv = hw->priv;
 
-	priv->rmmod = true;
-	while (priv->in_send_cmd)
-		usleep_range(1000, 2000);
+	/* mac80211 still removes keys and stations while it unregisters,
+	 * so only cut commands short now if the firmware has stopped
+	 * answering; mwl_wl_deinit() does it once mac80211 is done.
+	 */
+	if (priv->cmd_timeouts) {
+		priv->rmmod = true;
+		while (priv->in_send_cmd)
+			usleep_range(1000, 2000);
+	}
 	vendor_cmd_basic_event(hw->wiphy, MWL_VENDOR_EVENT_DRIVER_START_REMOVE);
 	mwl_deinit_hw(hw);
 	pci_set_drvdata(pdev, NULL);
