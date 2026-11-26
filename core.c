@@ -182,7 +182,6 @@ static int mwl_prepare_cmd_buf(struct mwl_priv *priv)
 		    "priv->pcmd_buf = %p  priv->pphys_cmd_buf = %p\n",
 		    priv->pcmd_buf,
 		    (void *)priv->pphys_cmd_buf);
-	memset(priv->pcmd_buf, 0x00, CMD_BUF_SIZE);
 
 	return 0;
 

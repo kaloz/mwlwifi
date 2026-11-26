@@ -1436,7 +1436,7 @@ static ssize_t mwl_debugfs_ratetable_read(struct file *file, char __user *ubuf,
 		goto err;
 	}
 
-	rate_table = kzalloc(size, GFP_KERNEL);
+	rate_table = kmalloc(size, GFP_KERNEL);
 	if (!rate_table) {
 		ret = -ENOMEM;
 		goto err;
@@ -1624,7 +1624,7 @@ static ssize_t mwl_debugfs_tx_hist_write(struct file *file,
 	}
 
 	if (!reset) {
-		memset(&priv->ra_tx_attempt, 0, 2 * 6 * sizeof(u32));
+		memset(priv->ra_tx_attempt, 0, sizeof(priv->ra_tx_attempt));
 		spin_lock_bh(&priv->sta_lock);
 		list_for_each_entry(sta_info, &priv->sta_list, list) {
 			memset(&sta_info->tx_hist, 0,
