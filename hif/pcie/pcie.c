@@ -454,7 +454,7 @@ static void pcie_timer_routine(struct ieee80211_hw *hw)
 		return;
 	priv->jiffies_ampdu = jiffies;
 
-	spin_lock_bh(&priv->stream_lock);
+	guard(spinlock_bh)(&priv->stream_lock);
 	for (i = 0; i < priv->ampdu_num; i++) {
 		stream = &priv->ampdu[i];
 
@@ -478,7 +478,6 @@ static void pcie_timer_routine(struct ieee80211_hw *hw)
 			}
 		}
 	}
-	spin_unlock_bh(&priv->stream_lock);
 }
 
 static void pcie_tx_purge_queues(struct ieee80211_hw *hw)
@@ -1323,9 +1322,10 @@ static void pcie_process_account(struct ieee80211_hw *hw)
 			acnt_tx = (struct acnt_tx_s *)pstart;
 			spin_lock_bh(&priv->sta_lock);
 			sta_info = utils_find_sta(priv, acnt_tx->hdr.wh.addr1);
-			if (sta_info)
-				pcie_tx_account(priv, sta_info, acnt_tx);
-			spin_unlock_bh(&priv->sta_lock);
+			if (sta_info) {
+				scoped_guard(spinlock_bh, &priv->sta_lock)
+					pcie_tx_account(priv, sta_info, acnt_tx);
+			}
 			break;
 		case ACNT_CODE_RX_PPDU:
 			acnt_rx = (struct acnt_rx_s *)pstart;
@@ -1350,9 +1350,10 @@ static void pcie_process_account(struct ieee80211_hw *hw)
 				&acnt_rx->rx_info.hdr[0];
 			spin_lock_bh(&priv->sta_lock);
 			sta_info = utils_find_sta(priv, dma_data->wh.addr2);
-			if (sta_info)
-				pcie_rx_account(priv, sta_info, acnt_rx);
-			spin_unlock_bh(&priv->sta_lock);
+			if (sta_info) {
+				scoped_guard(spinlock_bh, &priv->sta_lock)
+					pcie_rx_account(priv, sta_info, acnt_rx);
+			}
 			break;
 		case ACNT_CODE_RA_STATS:
 			acnt_ra = (struct acnt_ra_s *)pstart;
@@ -1376,21 +1377,21 @@ static void pcie_process_account(struct ieee80211_hw *hw)
 				}
 				spin_lock_bh(&priv->sta_lock);
 				sta_info = utils_find_sta_by_id(priv, stnid);
-				if (sta_info)
-					pcie_tx_per(priv, sta_info, acnt_ra);
-				spin_unlock_bh(&priv->sta_lock);
+				if (sta_info) {
+					scoped_guard(spinlock_bh, &priv->sta_lock)
+						pcie_tx_per(priv, sta_info, acnt_ra);
+				}
 			}
 			break;
 		case ACNT_CODE_BA_STATS:
 			acnt_ba = (struct acnt_ba_s *)pstart;
 			if (priv->ba_aid) {
-				spin_lock_bh(&priv->sta_lock);
+				guard(spinlock_bh)(&priv->sta_lock);
 				sta_info = utils_find_sta_by_aid(priv,
 								 priv->ba_aid);
 				if (sta_info)
 					pcie_ba_account(priv, sta_info,
 							acnt_ba);
-				spin_unlock_bh(&priv->sta_lock);
 			}
 			break;
 		case ACNT_CODE_BF_MIMO_CTRL:
