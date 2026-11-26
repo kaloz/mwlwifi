@@ -338,8 +338,7 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 				 DMA_TO_DEVICE);
 		pcie_tx_restore_hdr_ndp(tx_skb);
 		ieee80211_free_txskb(priv->hw, tx_skb);
-		wiphy_err_ratelimited(priv->hw->wiphy,
-				      "no free TX buffer slot\n");
+		wiphy_err_ratelimited(priv->hw->wiphy, "no free TX buffer slot\n");
 		return -ENOSPC;
 	}
 

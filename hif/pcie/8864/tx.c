@@ -286,10 +286,10 @@ static inline void pcie_tx_skb(struct mwl_priv *priv, int desc_num,
 	dma = dma_map_single(&(pcie_priv->pdev)->dev, tx_skb->data,
 			     tx_skb->len, DMA_TO_DEVICE);
 	if (dma_mapping_error(&(pcie_priv->pdev)->dev, dma)) {
-		pcie_tx_remove_dma_header(tx_skb, tx_desc->qos_ctrl);
-		ieee80211_free_txskb(priv->hw, tx_skb);
 		wiphy_err_ratelimited(priv->hw->wiphy,
 				      "failed to map pci memory!\n");
+		pcie_tx_remove_dma_header(tx_skb, tx_desc->qos_ctrl);
+		ieee80211_free_txskb(priv->hw, tx_skb);
 		return;
 	}
 	tx_desc->pkt_ptr = cpu_to_le32(dma);
