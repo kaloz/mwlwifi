@@ -297,17 +297,14 @@ static inline int pcie_rx_process_amsdu(struct mwl_priv *priv,
 		work_done++;
 	}
 
-	if(priv->rx_decrypt) {
-		if (status->flag & RX_FLAG_DECRYPTED) {
-
-			status->flag &= ~RX_FLAG_SKIP_MONITOR;
-			status->flag |= RX_FLAG_ONLY_MONITOR;
-			((struct ieee80211_hdr *)skb->data)->frame_control &= ~__cpu_to_le16(IEEE80211_FCTL_PROTECTED);
-			ieee80211_rx_napi(priv->hw, NULL, skb, &pcie_priv->napi);
-		}
-	}
-	else
+	if (priv->rx_decrypt && (status->flag & RX_FLAG_DECRYPTED)) {
+		status->flag &= ~RX_FLAG_SKIP_MONITOR;
+		status->flag |= RX_FLAG_ONLY_MONITOR;
+		((struct ieee80211_hdr *)skb->data)->frame_control &= ~__cpu_to_le16(IEEE80211_FCTL_PROTECTED);
+		ieee80211_rx_napi(priv->hw, NULL, skb, &pcie_priv->napi);
+	} else {
 		dev_kfree_skb_any(skb);
+	}
 
 	return work_done;
 }
