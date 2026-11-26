@@ -20,6 +20,8 @@
 #ifndef _HOSTCMD_H_
 #define _HOSTCMD_H_
 
+#include <linux/bitfield.h>
+
 /* 16 bit host command code */
 #define HOSTCMD_CMD_GET_HW_SPEC                 0x0003
 #define HOSTCMD_CMD_SET_HW_SPEC                 0x0004
@@ -383,11 +385,9 @@ struct hostcmd_cmd_broadcast_ssid_enable {
 } __packed;
 
 /* HOSTCMD_CMD_SET_RF_CHANNEL */
-#define FREQ_BAND_MASK     0x0000003f
-#define CHNL_WIDTH_MASK    0x000007c0
-#define CHNL_WIDTH_SHIFT   6
-#define ACT_PRIMARY_MASK   0x00003800
-#define ACT_PRIMARY_SHIFT  11
+#define FREQ_BAND_MASK     GENMASK(5, 0)
+#define CHNL_WIDTH_MASK    GENMASK(10, 6)
+#define ACT_PRIMARY_MASK   GENMASK(13, 11)
 
 struct hostcmd_cmd_set_rf_channel {
 	struct hostcmd_header cmd_hdr;
@@ -860,13 +860,11 @@ struct hostcmd_cmd_set_key {
 } __packed;
 
 /* HOSTCMD_CMD_BASTREAM */
-#define BA_TYPE_MASK           0x00000001
-#define BA_DIRECTION_MASK      0x0000000e
-#define BA_DIRECTION_SHIFT     1
+#define BA_TYPE_MASK           BIT(0)
+#define BA_DIRECTION_MASK      GENMASK(3, 1)
 
-#define BA_TYPE_MASK_NDP       0x00000003
-#define BA_DIRECTION_MASK_NDP  0x0000001c
-#define BA_DIRECTION_SHIFT_NDP 2
+#define BA_TYPE_MASK_NDP       GENMASK(1, 0)
+#define BA_DIRECTION_MASK_NDP  GENMASK(4, 2)
 
 struct ba_context {
 	__le32 context;

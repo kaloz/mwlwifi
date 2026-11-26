@@ -565,17 +565,15 @@ static void mwl_set_vht_caps(struct mwl_priv *priv,
 	if (band->vht_cap.cap & (IEEE80211_VHT_CAP_SU_BEAMFORMEE_CAPABLE |
 	    IEEE80211_VHT_CAP_MU_BEAMFORMEE_CAPABLE)) {
 		band->vht_cap.cap |=
-			((rx_chains - 1) <<
-			IEEE80211_VHT_CAP_BEAMFORMEE_STS_SHIFT) &
-			IEEE80211_VHT_CAP_BEAMFORMEE_STS_MASK;
+			FIELD_PREP(IEEE80211_VHT_CAP_BEAMFORMEE_STS_MASK,
+				   rx_chains - 1);
 	}
 
 	if (band->vht_cap.cap & (IEEE80211_VHT_CAP_SU_BEAMFORMER_CAPABLE |
 	    IEEE80211_VHT_CAP_MU_BEAMFORMER_CAPABLE)) {
 		band->vht_cap.cap |=
-			((tx_chains - 1) <<
-			IEEE80211_VHT_CAP_SOUNDING_DIMENSIONS_SHIFT) &
-			IEEE80211_VHT_CAP_SOUNDING_DIMENSIONS_MASK;
+			FIELD_PREP(IEEE80211_VHT_CAP_SOUNDING_DIMENSIONS_MASK,
+				   tx_chains - 1);
 	}
 }
 
