@@ -22,7 +22,7 @@
 #include "core.h"
 #include "utils.h"
 #include "hif/pcie/dev.h"
-#include "hif/pcie/8864/rx.h"
+#include "hif/pcie/rx.h"
 
 #define MAX_NUM_RX_RING_BYTES  (PCIE_MAX_NUM_RX_DESC * \
 				sizeof(struct pcie_rx_desc))
@@ -289,7 +289,7 @@ static inline void pcie_rx_process_amsdu(struct mwl_priv *priv,
 	}
 }
 
-int pcie_8864_rx_init(struct ieee80211_hw *hw)
+int pcie_rx_init(struct ieee80211_hw *hw)
 {
 	struct mwl_priv *priv = hw->priv;
 	int rc;
@@ -311,7 +311,7 @@ int pcie_8864_rx_init(struct ieee80211_hw *hw)
 	return 0;
 }
 
-void pcie_8864_rx_deinit(struct ieee80211_hw *hw)
+void pcie_rx_deinit(struct ieee80211_hw *hw)
 {
 	struct mwl_priv *priv = hw->priv;
 
@@ -319,7 +319,7 @@ void pcie_8864_rx_deinit(struct ieee80211_hw *hw)
 	pcie_rx_ring_free(priv);
 }
 
-int pcie_8864_poll_napi(struct napi_struct *napi, int budget)
+int pcie_rx_poll_napi(struct napi_struct *napi, int budget)
 {
 	struct pcie_priv *pcie_priv = container_of(napi, struct pcie_priv, napi);
 	struct mwl_priv *priv = pcie_priv->mwl_priv;
