@@ -325,7 +325,7 @@ struct sk_buff *pcie_tx_do_amsdu(struct mwl_priv *priv,
 			return tx_skb;
 	}
 
-	spin_lock_bh(&sta_info->amsdu_lock);
+	guard(spinlock_bh)(&sta_info->amsdu_lock);
 	amsdu = &sta_info->amsdu_ctrl.frag[desc_num];
 
 	if (amsdu->num) {
@@ -341,7 +341,6 @@ struct sk_buff *pcie_tx_do_amsdu(struct mwl_priv *priv,
 		amsdu->skb = dev_alloc_skb(sta_info->amsdu_ctrl.amsdu_allow_size +
 				       pcie_priv->tx_head_room);
 		if (!amsdu->skb) {
-			spin_unlock_bh(&sta_info->amsdu_lock);
 			return tx_skb;
 		}
 
@@ -386,11 +385,9 @@ struct sk_buff *pcie_tx_do_amsdu(struct mwl_priv *priv,
 	}
 	if (amsdu->num > SYSADPT_AMSDU_FRAGMENT_THRESHOLD) {
 		amsdu->num = 0;
-		spin_unlock_bh(&sta_info->amsdu_lock);
 		return amsdu->skb;
 	}
 
-	spin_unlock_bh(&sta_info->amsdu_lock);
 	return NULL;
 }
 
@@ -408,7 +405,7 @@ static void pcie_pfu_tx_done(struct mwl_priv *priv)
 	struct ieee80211_tx_info *info;
 	struct pcie_tx_ctrl *tx_ctrl;
 
-	spin_lock_bh(&pcie_priv->tx_desc_lock);
+	guard(spinlock_bh)(&pcie_priv->tx_desc_lock);
 	/* Read the TX ring read pointer set by firmware */
 	rdptr = readl(pcie_priv->iobase1 + REG_TXBD_RDPTR);
 	/* free from previous txbd_rdptr to current txbd_rdptr */
@@ -454,7 +451,6 @@ static void pcie_pfu_tx_done(struct mwl_priv *priv)
 				PCIE_BD_FLAG_TX_ROLLOVER_IND) ^
 				PCIE_BD_FLAG_TX_ROLLOVER_IND);
 	}
-	spin_unlock_bh(&pcie_priv->tx_desc_lock);
 }
 
 int pcie_8997_tx_init(struct ieee80211_hw *hw)
@@ -502,7 +498,7 @@ void pcie_8997_tx_skbs(struct work_struct *work)
 	struct mwl_amsdu_frag *amsdu_frag;
 	struct mwl_sta *sta_info;
 
-	spin_lock_bh(&pcie_priv->tx_desc_lock);
+	guard(spinlock_bh)(&pcie_priv->tx_desc_lock);
 	while (num--) {
 		while (true) {
 			struct ieee80211_tx_info *tx_info;
@@ -538,17 +534,17 @@ void pcie_8997_tx_skbs(struct work_struct *work)
 
 		spin_lock_bh(&priv->sta_lock);
 		list_for_each_entry(sta_info, &priv->sta_list, list) {
-			spin_lock_bh(&sta_info->amsdu_lock);
-			amsdu_frag = &sta_info->amsdu_ctrl.frag[num];
-			if (amsdu_frag->num) {
-				if (pcie_tx_available(priv))
-					pcie_tx_skb(priv, amsdu_frag->skb);
-				else
-					skb_queue_head(&pcie_priv->txq[num],
-						       amsdu_frag->skb);
-				amsdu_frag->num = 0;
+			scoped_guard(spinlock_bh, &sta_info->amsdu_lock) {
+				amsdu_frag = &sta_info->amsdu_ctrl.frag[num];
+				if (amsdu_frag->num) {
+					if (pcie_tx_available(priv))
+						pcie_tx_skb(priv, amsdu_frag->skb);
+					else
+						skb_queue_head(&pcie_priv->txq[num],
+							       amsdu_frag->skb);
+					amsdu_frag->num = 0;
+				}
 			}
-			spin_unlock_bh(&sta_info->amsdu_lock);
 		}
 		spin_unlock_bh(&priv->sta_lock);
 
@@ -561,7 +557,6 @@ void pcie_8997_tx_skbs(struct work_struct *work)
 				ieee80211_wake_queue(hw, queue);
 		}
 	}
-	spin_unlock_bh(&pcie_priv->tx_desc_lock);
 }
 
 /* Called while the TX work is disabled; does not schedule it. */
@@ -769,18 +764,18 @@ void pcie_8997_tx_xmit(struct ieee80211_hw *hw,
 
 	/* Initiate the ampdu session here */
 	if (start_ba_session) {
-		spin_lock_bh(&priv->stream_lock);
+		scoped_guard(spinlock_bh, &priv->stream_lock) {
 
-		rc = mwl_fwcmd_start_stream(hw, stream);
-		if (rc)
-			mwl_fwcmd_remove_stream(hw, stream);
-		else if (priv->debug_ampdu)
-			wiphy_debug(hw->wiphy, "Mac80211 start BA %pM\n",
-				    stream->sta->addr);
-		stream->jiffies = jiffies;
-		stream->start_time = stream->jiffies;
-		stream->desc_num = index;
-		spin_unlock_bh(&priv->stream_lock);
+			rc = mwl_fwcmd_start_stream(hw, stream);
+			if (rc)
+				mwl_fwcmd_remove_stream(hw, stream);
+			else if (priv->debug_ampdu)
+				wiphy_debug(hw->wiphy, "Mac80211 start BA %pM\n",
+					    stream->sta->addr);
+			stream->jiffies = jiffies;
+			stream->start_time = stream->jiffies;
+			stream->desc_num = index;
+		}
 	}
 }
 
@@ -873,7 +868,7 @@ void pcie_8997_tx_del_sta_amsdu_pkts(struct ieee80211_hw *hw,
 	int num;
 	struct mwl_amsdu_frag *amsdu_frag;
 
-	spin_lock_bh(&sta_info->amsdu_lock);
+	guard(spinlock_bh)(&sta_info->amsdu_lock);
 	for (num = 0; num < SYSADPT_TX_WMM_QUEUES; num++) {
 		amsdu_frag = &sta_info->amsdu_ctrl.frag[num];
 		if (amsdu_frag->num) {
@@ -882,5 +877,4 @@ void pcie_8997_tx_del_sta_amsdu_pkts(struct ieee80211_hw *hw,
 				ieee80211_free_txskb(hw, amsdu_frag->skb);
 		}
 	}
-	spin_unlock_bh(&sta_info->amsdu_lock);
 }
