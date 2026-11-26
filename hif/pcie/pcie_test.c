@@ -73,21 +73,18 @@ static int fake_fw_init(struct kunit *test)
 	KUNIT_ASSERT_NOT_NULL(test, fw);
 	test->priv = fw;
 
-	fw->hw = ieee80211_alloc_hw(ALIGN(sizeof(struct mwl_priv),
-					  NETDEV_ALIGN) +
+	fw->hw = ieee80211_alloc_hw(sizeof(struct mwl_priv) +
 				    sizeof(struct pcie_priv),
 				    &mwl_mac80211_ops);
 	KUNIT_ASSERT_NOT_NULL(test, fw->hw);
 	fw->priv = fw->hw->priv;
 	fw->priv->hw = fw->hw;
 	fw->priv->chip_type = MWL8964;
-	fw->priv->hif.priv = (char *)fw->priv +
-			     ALIGN(sizeof(*fw->priv), NETDEV_ALIGN);
+	fw->priv->hif.priv = fw->priv->hif_data;
 	fw->priv->pcmd_buf = kunit_kzalloc(test, FAKE_CMD_SIZE, GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, fw->priv->pcmd_buf);
 
 	pcie_priv = fw->priv->hif.priv;
-	pcie_priv->mwl_priv = fw->priv;
 	pcie_priv->iobase1 = (void __iomem *)kunit_kzalloc(test, FAKE_BAR_SIZE,
 							   GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, (__force void *)pcie_priv->iobase1);

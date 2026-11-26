@@ -539,7 +539,6 @@ struct ndp_rx_counter {
 };
 
 struct pcie_priv {
-	struct mwl_priv *mwl_priv;
 	struct pci_dev *pdev;
 	void __iomem *iobase0; /* MEM Base Address Register 0  */
 	void __iomem *iobase1; /* MEM Base Address Register 1  */
@@ -588,6 +587,12 @@ struct pcie_priv {
 	u32 acnt_wrap;
 	u32 acnt_drop;
 };
+
+/* PCIe private data sits in mwl_priv's tail-allocated hif_data area. */
+static inline struct mwl_priv *pcie_mwl_priv(struct pcie_priv *pcie_priv)
+{
+	return container_of((void *)pcie_priv, struct mwl_priv, hif_data);
+}
 
 enum { /* Definition of accounting record codes */
 	ACNT_CODE_BUSY = 0,   /* Marked busy until filled in                  */

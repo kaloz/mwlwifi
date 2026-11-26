@@ -415,7 +415,7 @@ static void pcie_tx_orphan_timer(struct timer_list *t)
 	struct pcie_desc_data_ndp *desc = &pcie_priv->desc_data_ndp;
 	u32 i;
 
-	pcie_tx_done_ndp(pcie_priv->mwl_priv->hw);
+	pcie_tx_done_ndp(pcie_mwl_priv(pcie_priv)->hw);
 
 	spin_lock(&pcie_priv->tx_desc_lock);
 	if (desc->tx_done_tail != pcie_priv->tx_orphan_tail) {
@@ -560,7 +560,7 @@ static bool pcie_tx_pull_ndp(struct ieee80211_hw *hw, int num,
 void pcie_tx_skbs_ndp(struct work_struct *work)
 {
 	struct pcie_priv *pcie_priv = from_work(pcie_priv, work, tx_work);
-	struct mwl_priv *priv = pcie_priv->mwl_priv;
+	struct mwl_priv *priv = pcie_mwl_priv(pcie_priv);
 	struct ieee80211_hw *hw = priv->hw;
 	int num = SYSADPT_TX_WMM_QUEUES;
 	struct sk_buff *skb;
