@@ -148,7 +148,7 @@ static void firmware_hangs(struct kunit *test)
 		KUNIT_EXPECT_EQ(test, fake_fw_cmd(fw, NULL), -EIO);
 
 	KUNIT_EXPECT_EQ(test, fake_fw_cmd(fw, &ms), -EIO);
-	KUNIT_EXPECT_GE(test, ms, FW_CMD_HUNG_ITERATIONS);
+	KUNIT_EXPECT_GE(test, ms, FW_CMD_HUNG_TIMEOUT_US / USEC_PER_MSEC);
 	KUNIT_EXPECT_LT(test, ms, 1000);
 	KUNIT_EXPECT_EQ(test, fw->doorbells, FW_CMD_HUNG_COUNT + 1);
 
