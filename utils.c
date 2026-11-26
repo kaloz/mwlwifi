@@ -117,8 +117,8 @@ int utils_get_phy_rate(u8 format, u8 bandwidth, u8 short_gi, u8 mcs_id)
 		index = (bandwidth << 1) | short_gi;
 		index++;
 	} else if (format == TX_RATE_FORMAT_11AC) {
-		rate_11ac = mcs_id & 0xf; /* 11ac, mcs_id[3:0]: rate     */
-		nss_11ac = mcs_id >> 4;	  /* 11ac, mcs_id[6:4]: nss code */
+		rate_11ac = FIELD_GET(MWL_TX_RATE_VHT_MCS_MASK, mcs_id);
+		nss_11ac = FIELD_GET(MWL_TX_RATE_VHT_NSS_MASK, mcs_id);
 		index = (nss_11ac << 1) | short_gi;
 	}
 
@@ -238,13 +238,15 @@ u32 utils_get_init_tx_rate(struct mwl_priv *priv, struct ieee80211_conf *conf,
 		rate_mcs = (nss * 8) - 1;
 		break;
 	default:
-		rate_mcs = ((nss - 1) << 4) | 8;
+		rate_mcs = FIELD_PREP(MWL_TX_RATE_VHT_NSS_MASK, nss - 1) |
+			   FIELD_PREP(MWL_TX_RATE_VHT_MCS_MASK, 8);
 		break;
 	}
 
-	tx_rate = (format | (bw << MWL_TX_RATE_BANDWIDTH_SHIFT) |
-		(TX_RATE_INFO_SHORT_GI << MWL_TX_RATE_SHORTGI_SHIFT) |
-		(rate_mcs << MWL_TX_RATE_RATEIDMCS_SHIFT));
+	tx_rate = FIELD_PREP(MWL_TX_RATE_FORMAT_MASK, format) |
+		FIELD_PREP(MWL_TX_RATE_BANDWIDTH_MASK, bw) |
+		FIELD_PREP(MWL_TX_RATE_SHORTGI_MASK, TX_RATE_INFO_SHORT_GI) |
+		FIELD_PREP(MWL_TX_RATE_RATEIDMCS_MASK, rate_mcs);
 
 	return tx_rate;
 }
