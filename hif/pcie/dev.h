@@ -539,9 +539,8 @@ struct pcie_priv {
 	struct sk_buff_head txq[PCIE_NUM_OF_DESC_DATA];
 
 	spinlock_t int_mask_lock ____cacheline_aligned_in_smp;
-	struct tasklet_struct tx_task;
-	struct tasklet_struct tx_done_task;
-	bool data_tasks_killed; /* tasklets only run to be killed */
+	struct work_struct tx_work;      /* on system_bh_wq */
+	struct work_struct tx_done_work; /* on system_bh_wq */
 	struct timer_list tx_orphan_timer;
 	u32 tx_orphan_tail; /* tx_done_tail when it was last looked at */
 	/* NAPI */
@@ -1010,6 +1009,14 @@ static inline struct sk_buff *pcie_rx_build_skb(struct page_pool *pool,
 	skb_reserve(skb, pool->p.offset);
 
 	return skb;
+}
+
+/* The TX work items run in softirq context, like the tasklets they
+ * replace.
+ */
+static inline void pcie_schedule_tx(struct pcie_priv *pcie_priv)
+{
+	queue_work(system_bh_wq, &pcie_priv->tx_work);
 }
 
 static inline void pcie_mask_int(struct pcie_priv *pcie_priv,
