@@ -19,6 +19,7 @@
 
 #include <linux/etherdevice.h>
 #include <linux/skbuff.h>
+#include <linux/unaligned.h>
 
 #include "sysadpt.h"
 #include "core.h"
@@ -123,8 +124,7 @@ static int pcie_tx_ring_init_ndp(struct mwl_priv *priv)
 static void pcie_tx_restore_hdr_ndp(struct sk_buff *skb)
 {
 	struct ieee80211_tx_info *tx_info = IEEE80211_SKB_CB(skb);
-	struct pcie_tx_ctrl_ndp *tx_ctrl =
-		(struct pcie_tx_ctrl_ndp *)tx_info->driver_data;
+	struct pcie_tx_ctrl_ndp *tx_ctrl = (void *)tx_info->driver_data;
 	struct pcie_dma_data *dma_data;
 	u16 hdrlen;
 
@@ -137,7 +137,7 @@ static void pcie_tx_restore_hdr_ndp(struct sk_buff *skb)
 		skb_trim(skb, skb->len - tx_ctrl->mic_room);
 
 	/* Remove H/W dma header */
-	dma_data = (struct pcie_dma_data *)skb->data;
+	dma_data = (void *)skb->data;
 	hdrlen = ieee80211_hdrlen(dma_data->wh.frame_control);
 	memmove(dma_data->data - hdrlen, &dma_data->wh, hdrlen);
 	skb_pull(skb, sizeof(*dma_data) - hdrlen);
@@ -268,7 +268,7 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 	}
 
 	tx_info = IEEE80211_SKB_CB(tx_skb);
-	tx_ctrl = (struct pcie_tx_ctrl_ndp *)tx_info->driver_data;
+	tx_ctrl = (void *)tx_info->driver_data;
 
 	/* The firmware reports completions 64 at a time, and not at all
 	 * while fewer than 64 are outstanding, so a sending socket would
@@ -288,7 +288,7 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 	memset(pnext_tx_desc, 0, sizeof(*pnext_tx_desc));
 
 	if (tx_ctrl->flags & TX_CTRL_TYPE_DATA) {
-		wh = (struct ieee80211_hdr *)tx_skb->data;
+		wh = (void *)tx_skb->data;
 
 		skb_pull(tx_skb, tx_ctrl->hdrlen);
 		ether_addr_copy(pnext_tx_desc->u.sa,
@@ -682,7 +682,7 @@ static int pcie_tx_prepare_ndp(struct ieee80211_hw *hw,
 	index = skb_get_queue_mapping(skb);
 	sta_info = sta ? mwl_dev_get_sta(sta) : NULL;
 
-	wh = (struct ieee80211_hdr *)skb->data;
+	wh = (void *)skb->data;
 
 	/* There is no queue for a station that moved to another BSS. Send
 	 * management frames as to a station the firmware doesn't know.
@@ -697,7 +697,7 @@ static int pcie_tx_prepare_ndp(struct ieee80211_hw *hw,
 	}
 
 	if (ieee80211_is_data_qos(wh->frame_control))
-		qos = le16_to_cpu(*((__le16 *)ieee80211_get_qos_ctl(wh)));
+		qos = get_unaligned_le16(ieee80211_get_qos_ctl(wh));
 	else
 		qos = 0xFFFF;
 
@@ -708,7 +708,7 @@ static int pcie_tx_prepare_ndp(struct ieee80211_hw *hw,
 
 	if (ieee80211_is_mgmt(wh->frame_control)) {
 		mgmtframe = true;
-		mgmt = (struct ieee80211_mgmt *)skb->data;
+		mgmt = (void *)skb->data;
 	}
 
 	/* The firmware builds the header of data frames itself, from the
@@ -862,6 +862,7 @@ static int pcie_tx_prepare_ndp(struct ieee80211_hw *hw,
 			return -1;
 		}
 		skb_put_zero(skb, mic_room);
+		wh = (void *)(skb->data + offsetof(struct pcie_dma_data, wh));
 	}
 
 	/* The 802.11 header has moved if the frame was encapsulated. */
@@ -870,7 +871,7 @@ static int pcie_tx_prepare_ndp(struct ieee80211_hw *hw,
 
 	index = SYSADPT_TX_WMM_QUEUES - index - 1;
 
-	tx_ctrl = (struct pcie_tx_ctrl_ndp *)tx_info->driver_data;
+	tx_ctrl = (void *)tx_info->driver_data;
 	tx_ctrl->tx_que_priority = tx_que_priority;
 	tx_ctrl->hdrlen = ieee80211_hdrlen(wh->frame_control);
 	tx_ctrl->flags = 0;
