@@ -19,6 +19,7 @@
 
 #include <linux/etherdevice.h>
 #include <linux/skbuff.h>
+#include <linux/unaligned.h>
 
 #include "sysadpt.h"
 #include "core.h"
@@ -633,7 +634,7 @@ void pcie_rx_recv_ndp(unsigned long data)
 				dev_kfree_skb_any(psk_buff);
 				break;
 			}
-			pktlen = psk_buff->data[12] << 8 | psk_buff->data[13];
+			pktlen = get_unaligned_be16(&psk_buff->data[12]);
 			pktlen += ETH_HLEN;
 
 			if (skb_tailroom(psk_buff) >= pktlen) {
