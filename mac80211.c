@@ -448,7 +448,7 @@ static int mwl_mac80211_add_interface(struct ieee80211_hw *hw,
 	case NL80211_IFTYPE_AP:
 	case NL80211_IFTYPE_MESH_POINT:
 		if (vif->type == NL80211_IFTYPE_MESH_POINT)
-			if (priv->chip_type != MWL8997)
+			if (priv->chip_type != MWL8997 && !priv->open_fw)
 				return -EPERM;
 		macids_supported = priv->ap_macids_supported;
 		break;
@@ -605,6 +605,8 @@ static int mwl_mac80211_config(struct ieee80211_hw *hw, int radio_idx,
 {
 	struct ieee80211_conf *conf = &hw->conf;
 	int rc;
+	struct mwl_priv *priv = hw->priv;
+	struct mwl_vif *mwl_vif;
 
 	wiphy_debug(hw->wiphy, "change: 0x%x\n", changed);
 
@@ -643,6 +645,12 @@ static int mwl_mac80211_config(struct ieee80211_hw *hw, int radio_idx,
 		rc = mwl_fwcmd_use_fixed_rate(hw, rate, rate);
 		if (rc)
 			goto out;
+		/* the AP_BEACON registration of a BSS must follow the channel
+		 * set: send it again on the next beacon change */
+		spin_lock_bh(&priv->vif_lock);
+		list_for_each_entry(mwl_vif, &priv->vif_list, list)
+			mwl_vif->set_beacon = false;
+		spin_unlock_bh(&priv->vif_lock);
 		rc = mwl_fwcmd_max_tx_power(hw, conf, 0);
 		if (rc)
 			goto out;
@@ -863,6 +871,10 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 					      IEEE80211_KEY_FLAG_GENERATE_IV;
 			break;
 		default:
+			/* mesh IGTK: no BIP engine in the hardware, mac80211
+			 * keeps the key */
+			if (vif->type == NL80211_IFTYPE_MESH_POINT)
+				return -EOPNOTSUPP;
 			encr_type = ENCR_TYPE_DISABLE;
 			break;
 		}
