@@ -199,6 +199,9 @@ struct pcie_txs_slot {
 #define MWL_RX_RATE_RT_MASK           0xFF00
 #define MWL_RX_RATE_RT_SHIFT          8
 
+/* pcie_rx_desc.fw_flags */
+#define MWL_RXD_FW_DECRYPTED          0x01 /* decrypted, IV / MIC stripped */
+
 struct pcie_rx_desc {
 	__le16 pkt_len;              /* total length of received data      */
 	__le16 rate;                 /* receive rate information           */
@@ -209,7 +212,9 @@ struct pcie_rx_desc {
 	__le32 hw_rssi_info;
 	__le32 hw_noise_floor_info;
 	u8 noise_floor;
-	u8 reserved[3];
+	u8 reserved0;                /* open fw: 0xA0 on a duplicate   */
+	u8 fw_flags;                 /* open fw 7.2.240.8+: MWL_RXD_*  */
+	u8 reserved2;
 	u8 rssi;                     /* received signal strengt indication */
 	u8 status;                   /* status field containing USED bit   */
 	u8 channel;                  /* channel this pkt was received on   */
