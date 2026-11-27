@@ -2388,7 +2388,8 @@ int mwl_fwcmd_set_new_stn_add(struct ieee80211_hw *hw,
 	pcmd->action = cpu_to_le16(HOSTCMD_ACT_STA_ACTION_ADD);
 	pcmd->aid = cpu_to_le16(sta->aid);
 	pcmd->stn_id = cpu_to_le16(sta_info->stnid);
-	if (priv->chip_type == MWL8997)
+	if (priv->chip_type == MWL8997 ||
+	    vif->type == NL80211_IFTYPE_MESH_POINT)
 		pcmd->if_type = cpu_to_le16(vif->type);
 	else
 		pcmd->if_type = cpu_to_le16(1);
