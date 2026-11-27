@@ -240,6 +240,46 @@ static inline void pcie_rx_status(struct mwl_priv *priv,
 	}
 }
 
+/* Crypto status of a received frame, once its header is in place (the body
+ * pointer skb->data + hdrlen is then reliable).
+ *
+ * The open firmware (7.2.240.8+) says in the descriptor whether it decrypted
+ * the frame and stripped IV / MIC.  The stock firmware does not: guess from
+ * the body - a CCMP header still in place (ExtIV set, reserved bits clear)
+ * means it did not; anything else, including a body too short to hold an IV
+ * (a DELBA is 6 bytes once decrypted), means it did.
+ */
+static const u8 *pcie_rx_crypto_status(struct mwl_priv *priv,
+				       struct pcie_rx_desc *pdesc,
+				       struct sk_buff *skb,
+				       struct ieee80211_rx_status *status)
+{
+	struct ieee80211_hdr *wh = (struct ieee80211_hdr *)skb->data;
+	bool decrypted;
+
+	if (!ieee80211_has_protected(wh->frame_control) ||
+	    (status->flag & RX_FLAG_MMIC_ERROR))
+		return NULL;
+
+	if (priv->open_fw) {
+		decrypted = pdesc->fw_flags & MWL_RXD_FW_DECRYPTED;
+	} else {
+		int hdrlen = ieee80211_hdrlen(wh->frame_control);
+		int body_len = skb->len - hdrlen;
+		u8 *body = skb->data + hdrlen;
+
+		decrypted = body_len < 8 ||
+			    !((body[3] & 0x1F) == 0 &&
+			      (body[3] & 0x20) && body[2] == 0);
+	}
+	if (decrypted)
+		status->flag |= RX_FLAG_IV_STRIPPED |
+				RX_FLAG_DECRYPTED |
+				RX_FLAG_MMIC_STRIPPED |
+				RX_FLAG_PN_VALIDATED;
+	return NULL;
+}
+
 static inline int pcie_rx_process_amsdu(struct mwl_priv *priv,
 					     struct sk_buff *skb,
 					     struct ieee80211_rx_status *status)
@@ -395,6 +435,7 @@ int pcie_8864_poll_napi(struct napi_struct *napi, int budget)
 	struct ieee80211_hdr *wh;
 	u8 *_data;
 	u8 *qc;
+	const u8 *iv;
 	const u8 eapol[] = {0x88, 0x8e};
 
 	desc = &pcie_priv->desc_data[0];
@@ -466,6 +507,8 @@ int pcie_8864_poll_napi(struct napi_struct *napi, int budget)
 		pcie_rx_remove_dma_header(prx_skb, curr_hndl->pdesc->qos_ctrl);
 
 		wh = (struct ieee80211_hdr *)prx_skb->data;
+
+		iv = pcie_rx_crypto_status(priv, curr_hndl->pdesc, prx_skb, status);
 
 		if (ieee80211_is_data_qos(wh->frame_control)) {
 			qc = ieee80211_get_qos_ctl(wh);
