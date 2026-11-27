@@ -727,8 +727,7 @@ static int mwl_fwcmd_encryption_set_cmd_info(struct hostcmd_cmd_set_key *cmd,
 {
 	cmd->cmd_hdr.cmd = cpu_to_le16(HOSTCMD_CMD_UPDATE_ENCRYPTION);
 	cmd->cmd_hdr.len = cpu_to_le16(sizeof(*cmd));
-	cmd->key_param.length = cpu_to_le16(sizeof(*cmd) -
-		offsetof(struct hostcmd_cmd_set_key, key_param));
+	cmd->key_param.length = cpu_to_le16(sizeof(cmd->key_param));
 	cmd->key_param.key_index = cpu_to_le32(key->keyidx);
 	cmd->key_param.key_len = cpu_to_le16(key->keylen);
 	ether_addr_copy(cmd->key_param.mac_addr, addr);
