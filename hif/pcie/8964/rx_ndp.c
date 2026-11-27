@@ -305,7 +305,7 @@ static inline void pcie_rx_process_fast_data(struct mwl_priv *priv,
 		    !ieee80211_get_8023_tunnel_proto(skb->data, &ethertype))
 			ethertype = cpu_to_be16(ETH_P_802_2);
 
-		qos_control = (__le16 *)skb_push(skb, IEEE80211_QOS_CTL_LEN);
+		qos_control = skb_push(skb, IEEE80211_QOS_CTL_LEN);
 		memcpy(skb_push(skb, hdrlen - IEEE80211_QOS_CTL_LEN), &hdr, hdrlen - IEEE80211_QOS_CTL_LEN);
 		if (ethertype == cpu_to_be16(ETH_P_PAE))
 			*qos_control = cpu_to_le16(
@@ -352,7 +352,7 @@ static inline void pcie_rx_process_slow_data(struct mwl_priv *priv,
 	if (bad_mic)
 		status->flag |= RX_FLAG_MMIC_ERROR;
 	else {
-		wh = (struct ieee80211_hdr *)skb->data;
+		wh = (void *)skb->data;
 
 		if (ieee80211_has_protected(wh->frame_control)) {
 			bool hw_crypto = false;
@@ -402,9 +402,8 @@ static inline void pcie_rx_process_slow_data(struct mwl_priv *priv,
 			monitor_skb = skb_copy(skb, GFP_ATOMIC);
 			if (monitor_skb) {
 				IEEE80211_SKB_RXCB(monitor_skb)->flag |= RX_FLAG_ONLY_MONITOR;
-				((struct ieee80211_hdr *)monitor_skb->data)->frame_control &= ~__cpu_to_le16(IEEE80211_FCTL_PROTECTED);
-				ieee80211_rx_napi(priv->hw, NULL, monitor_skb,
-						  &pcie_priv->napi);
+				utils_clear_protected(monitor_skb);
+				ieee80211_rx_napi(priv->hw, NULL, monitor_skb, &pcie_priv->napi);
 			}
 			status->flag |= RX_FLAG_SKIP_MONITOR;
 		}
@@ -572,8 +571,8 @@ int pcie_rx_poll_ndp(struct napi_struct *napi, int budget)
 			if (RXRING_CASE_SLOW_BAD_MIC == ctrl_case)
 				bad_mic = true;
 
-			rx_info = (struct rx_info *)psk_buff->data;
-			dma_data = (struct pcie_dma_data *)&rx_info->hdr[0];
+			rx_info = (void *)psk_buff->data;
+			dma_data = (void *)&rx_info->hdr[0];
 			pktlen = le16_to_cpu(dma_data->fwlen);
 			pktlen += sizeof(*rx_info);
 			pktlen += sizeof(struct pcie_dma_data);

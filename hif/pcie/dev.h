@@ -761,7 +761,7 @@ static inline int pcie_tx_add_dma_header(struct mwl_priv *priv,
 	 * header (without QoS field), followed (optionally) by any
 	 * WEP/ExtIV header (but only filled in for CCMP).
 	 */
-	wh = (struct ieee80211_hdr *)skb->data;
+	wh = (void *)skb->data;
 
 	hdrlen = ieee80211_hdrlen(wh->frame_control);
 
@@ -775,7 +775,7 @@ static inline int pcie_tx_add_dma_header(struct mwl_priv *priv,
 			if (skb_cow(skb, needed_room))
 				return -ENOMEM;
 			/* skb_cow() may have moved the data. */
-			wh = (struct ieee80211_hdr *)skb->data;
+			wh = (void *)skb->data;
 		}
 		skb_push(skb, needed_room);
 	}
@@ -784,9 +784,9 @@ static inline int pcie_tx_add_dma_header(struct mwl_priv *priv,
 		hdrlen -= IEEE80211_QOS_CTL_LEN;
 
 	if (priv->chip_type == MWL8997)
-		dma_data = &((struct pcie_pfu_dma_data *)skb->data)->dma_data;
+		dma_data = (void *)(skb->data + offsetof(struct pcie_pfu_dma_data, dma_data));
 	else
-		dma_data = (struct pcie_dma_data *)skb->data;
+		dma_data = (void *)skb->data;
 
 	if (wh != &dma_data->wh)
 		memmove(&dma_data->wh, wh, hdrlen);
@@ -809,7 +809,7 @@ static inline int pcie_tx_encapsulate_frame(struct mwl_priv *priv,
 					     struct sk_buff *skb,
 					     struct ieee80211_key_conf *k_conf)
 {
-	struct ieee80211_hdr *wh = (struct ieee80211_hdr *)skb->data;
+	struct ieee80211_hdr *wh = (void *)skb->data;
 	int head_pad = 0;
 	int data_pad = 0;
 
@@ -1023,7 +1023,7 @@ static inline bool pcie_rx_remove_dma_header(struct sk_buff *skb, __le16 qos)
 	__le16 fc;
 	int hdrlen;
 
-	dma_data = (struct pcie_dma_data *)skb->data;
+	dma_data = (void *)skb->data;
 	fc = dma_data->wh.frame_control;
 	/* The DMA header has no room for an HT Control field. */
 	if (unlikely(ieee80211_has_order(fc) &&

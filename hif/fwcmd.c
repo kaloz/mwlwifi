@@ -266,18 +266,16 @@ static void mwl_fwcmd_add_other_ie(struct beacon_info *beacon_info,
 }
 
 static void mwl_fwcmd_parse_beacon(struct mwl_priv *priv,
-				   struct mwl_vif *vif, u8 *beacon, int len)
+				   struct mwl_vif *vif, void *beacon, int len)
 {
-	struct ieee80211_mgmt *mgmt;
+	struct ieee80211_mgmt *mgmt = beacon;
 	struct beacon_info *beacon_info;
 	int baselen;
 	u8 *pos;
 	size_t left;
 	bool elem_parse_failed;
 
-	mgmt = (struct ieee80211_mgmt *)beacon;
-
-	baselen = mgmt->u.beacon.variable - (u8 *)mgmt;
+	baselen = offsetof(struct ieee80211_mgmt, u.beacon.variable);
 	if (baselen > len)
 		return;
 
@@ -2684,7 +2682,7 @@ int mwl_fwcmd_set_optimization_level(struct ieee80211_hw *hw, u8 opt_level)
 	return 0;
 }
 
-int mwl_fwcmd_set_wsc_ie(struct ieee80211_hw *hw, u16 len, u8 *data)
+int mwl_fwcmd_set_wsc_ie(struct ieee80211_hw *hw, u16 len, const u8 *data)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct hostcmd_cmd_set_wsc_ie *pcmd;
@@ -2720,7 +2718,7 @@ int mwl_fwcmd_set_wsc_ie(struct ieee80211_hw *hw, u16 len, u8 *data)
 	return 0;
 }
 
-int mwl_fwcmd_get_ratetable(struct ieee80211_hw *hw, u8 *addr, u8 *rate_table,
+int mwl_fwcmd_get_ratetable(struct ieee80211_hw *hw, u8 *addr, void *rate_table,
 			    u32 size, u8 type)
 {
 	struct mwl_priv *priv = hw->priv;

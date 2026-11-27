@@ -243,7 +243,7 @@ static inline void pcie_rx_process_amsdu(struct mwl_priv *priv,
 	struct sk_buff *newskb;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 
-	wh = (struct ieee80211_hdr *)skb->data;
+	wh = (void *)skb->data;
 
 	qc = ieee80211_get_qos_ctl(wh);
 	*qc &= ~IEEE80211_QOS_CTL_A_MSDU_PRESENT;
@@ -287,7 +287,7 @@ static inline void pcie_rx_process_amsdu(struct mwl_priv *priv,
 	if (priv->rx_decrypt && (status->flag & RX_FLAG_DECRYPTED)) {
 		status->flag &= ~RX_FLAG_SKIP_MONITOR;
 		status->flag |= RX_FLAG_ONLY_MONITOR;
-		((struct ieee80211_hdr *)skb->data)->frame_control &= ~__cpu_to_le16(IEEE80211_FCTL_PROTECTED);
+		utils_clear_protected(skb);
 		ieee80211_rx_napi(priv->hw, NULL, skb, &pcie_priv->napi);
 	} else {
 		dev_kfree_skb_any(skb);
@@ -400,7 +400,7 @@ int pcie_rx_poll_napi(struct napi_struct *napi, int budget)
 			priv->noise = -curr_hndl->pdesc->noise_floor;
 		}
 
-		wh = &((struct pcie_dma_data *)prx_skb->data)->wh;
+		wh = (void *)(prx_skb->data + offsetof(struct pcie_dma_data, wh));
 
 		if (utils_is_crypted(wh)) {
 			/* When MMIC ERROR is encountered
@@ -419,8 +419,7 @@ int pcie_rx_poll_napi(struct napi_struct *napi, int budget)
 			    pkt_len + 4 <= desc->rx_buf_size) {
 				struct pcie_dma_data *dma_data;
 
-				dma_data = (struct pcie_dma_data *)
-				     prx_skb->data;
+				dma_data = (void *)prx_skb->data;
 				memset(&dma_data->data, 0, 4);
 				pkt_len += 4;
 			}
@@ -439,7 +438,7 @@ int pcie_rx_poll_napi(struct napi_struct *napi, int budget)
 			goto refill;
 		}
 
-		wh = (struct ieee80211_hdr *)prx_skb->data;
+		wh = (void *)prx_skb->data;
 
 		if (ieee80211_is_data_qos(wh->frame_control)) {
 			qc = ieee80211_get_qos_ctl(wh);
@@ -465,8 +464,9 @@ int pcie_rx_poll_napi(struct napi_struct *napi, int budget)
 			if (status->flag & RX_FLAG_DECRYPTED) {
 				monitor_skb = skb_copy(prx_skb, GFP_ATOMIC);
 				if (monitor_skb) {
-					IEEE80211_SKB_RXCB(monitor_skb)->flag |= RX_FLAG_ONLY_MONITOR;
-					((struct ieee80211_hdr *)monitor_skb->data)->frame_control &= ~__cpu_to_le16(IEEE80211_FCTL_PROTECTED);
+					IEEE80211_SKB_RXCB(monitor_skb)->flag |=
+						RX_FLAG_ONLY_MONITOR;
+					utils_clear_protected(monitor_skb);
 
 					ieee80211_rx_napi(hw, NULL, monitor_skb, &pcie_priv->napi);
 				}

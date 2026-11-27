@@ -36,6 +36,14 @@
 #define DHCPRELEASE     7
 #define DHCPINFORM      8
 
+/* Monitor copies of decrypted frames must not claim to be protected. */
+static inline void utils_clear_protected(struct sk_buff *skb)
+{
+	struct ieee80211_hdr *wh = (void *)skb->data;
+
+	wh->frame_control &= ~cpu_to_le16(IEEE80211_FCTL_PROTECTED);
+}
+
 static inline bool utils_is_crypted(struct ieee80211_hdr *wh)
 {
 	if (!ieee80211_has_protected(wh->frame_control))

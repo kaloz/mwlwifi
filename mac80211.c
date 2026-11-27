@@ -56,7 +56,7 @@ static void mwl_get_rateinfo(struct mwl_priv *priv, u8 *addr,
 			     struct mwl_sta *sta_info)
 {
 	int table_size = (sizeof(__le32) * 2 * SYSADPT_MAX_RATE_ADAPT_RATES);
-	u8 *rate_table, *rate_idx;
+	__le32 *rate_table;
 	u32 rate_info;
 	struct mwl_tx_hist_data *tx_hist_data;
 	int ret, idx;
@@ -72,17 +72,15 @@ static void mwl_get_rateinfo(struct mwl_priv *priv, u8 *addr,
 		return;
 	}
 
-	idx = 0;
-	rate_idx = rate_table;
-	rate_info = le32_to_cpu(*(__le32 *)rate_idx);
 	tx_hist_data = &sta_info->tx_hist.su_rate[0];
-	/* The table ends at a zero entry or after its last slot. */
-	while (rate_info) {
-		tx_hist_data[idx].rateinfo = rate_info;
-		if (++idx >= SYSADPT_MAX_RATE_ADAPT_RATES)
+	/* Each entry is two words; the table ends at a zero rate or after its
+	 * last slot.
+	 */
+	for (idx = 0; idx < SYSADPT_MAX_RATE_ADAPT_RATES; idx++) {
+		rate_info = le32_to_cpu(rate_table[2 * idx]);
+		if (!rate_info)
 			break;
-		rate_idx += (2 * sizeof(__le32));
-		rate_info = le32_to_cpu(*(__le32 *)rate_idx);
+		tx_hist_data[idx].rateinfo = rate_info;
 	}
 
 	kfree(rate_table);
@@ -426,7 +424,7 @@ static void mwl_mac80211_update_wsc_ie(struct ieee80211_hw *hw,
 	if (!skb)
 		return;
 
-	mgmt = (struct ieee80211_mgmt *)skb->data;
+	mgmt = (void *)skb->data;
 	baselen = offsetof(struct ieee80211_mgmt, u.beacon.variable);
 	if (skb->len > baselen)
 		ie = cfg80211_find_vendor_ie(WLAN_OUI_MICROSOFT,
@@ -438,7 +436,7 @@ static void mwl_mac80211_update_wsc_ie(struct ieee80211_hw *hw,
 
 	if (len != mwl_vif->wsc_ie_len ||
 	    (len && memcmp(ie, mwl_vif->wsc_ie, len))) {
-		if (!mwl_fwcmd_set_wsc_ie(hw, len, (u8 *)ie)) {
+		if (!mwl_fwcmd_set_wsc_ie(hw, len, ie)) {
 			memcpy(mwl_vif->wsc_ie, ie, len);
 			mwl_vif->wsc_ie_len = len;
 		}
@@ -746,8 +744,7 @@ static void mwl_mac80211_remove_sta_key(struct ieee80211_hw *hw,
 	/* The keys of a 4-address station hang off its AP/VLAN interface,
 	 * which the driver doesn't know.
 	 */
-	vif = container_of((void *)mwl_dev_get_sta(sta)->mwl_vif,
-			   struct ieee80211_vif, drv_priv);
+	vif = mwl_vif_to_ieee80211(mwl_dev_get_sta(sta)->mwl_vif);
 	if (mwl_fwcmd_encryption_remove_key(hw, vif, sta->addr, key))
 		wiphy_warn(hw->wiphy, "failed to remove the key of %pM\n",
 			   sta->addr);
@@ -773,9 +770,8 @@ static void mwl_mac80211_sta_evict(struct ieee80211_hw *hw, u8 *addr)
 	if (!sta_info || sta_info->mwl_vif->type != NL80211_IFTYPE_AP)
 		return;
 
-	sta = container_of((void *)sta_info, struct ieee80211_sta, drv_priv);
-	vif = container_of((void *)sta_info->mwl_vif, struct ieee80211_vif,
-			   drv_priv);
+	sta = mwl_sta_to_ieee80211(sta_info);
+	vif = mwl_vif_to_ieee80211(sta_info->mwl_vif);
 
 	WRITE_ONCE(sta_info->fw_removed, true);
 	/* Wait for the TX path to stop using the station. */
@@ -878,7 +874,7 @@ static int mwl_mac80211_sta_add(struct ieee80211_hw *hw,
 	mwl_hif_set_sta_id(hw, sta, sta_info->link_sta_mode, true);
 
 	for (i = 0; i < NUM_WEP_KEYS; i++) {
-		key = (struct ieee80211_key_conf *)mwl_vif->wep_key_conf[i].key;
+		key = (void *)mwl_vif->wep_key_conf[i].key;
 
 		if (mwl_vif->wep_key_conf[i].enabled)
 			mwl_mac80211_set_key(hw, SET_KEY, vif, sta, key);

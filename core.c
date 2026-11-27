@@ -198,9 +198,8 @@ static int mwl_prepare_cmd_buf(struct mwl_priv *priv)
 		goto err;
 	}
 	wiphy_debug(priv->hw->wiphy,
-		    "priv->pcmd_buf = %p  priv->pphys_cmd_buf = %p\n",
-		    priv->pcmd_buf,
-		    (void *)priv->pphys_cmd_buf);
+		    "priv->pcmd_buf = %p  priv->pphys_cmd_buf = %pad\n",
+		    priv->pcmd_buf, &priv->pphys_cmd_buf);
 	memset(priv->pcmd_buf, 0x00, MWL_CMD_BUF_SIZE);
 
 	return 0;
@@ -741,8 +740,7 @@ static void mwl_wds_check_handle(struct work_struct *work)
 		list_for_each_entry(sta_info, &priv->sta_list, list) {
 			if (sta_info->wds)
 				continue;
-			sta = container_of((void *)sta_info, struct ieee80211_sta,
-					   drv_priv);
+			sta = mwl_sta_to_ieee80211(sta_info);
 			if (ether_addr_equal(sta->addr, priv->wds_check_sta)) {
 				ether_addr_copy(addr, sta->addr);
 				macid = sta_info->mwl_vif->macid;
@@ -762,8 +760,7 @@ static void mwl_wds_check_handle(struct work_struct *work)
 	} else if (wds_sta) {
 		scoped_guard(spinlock_bh, &priv->sta_lock) {
 			list_for_each_entry(sta_info, &priv->sta_list, list) {
-				sta = container_of((void *)sta_info,
-						   struct ieee80211_sta, drv_priv);
+				sta = mwl_sta_to_ieee80211(sta_info);
 				if (ether_addr_equal(sta->addr, addr)) {
 					WRITE_ONCE(sta_info->wds, true);
 					break;
@@ -790,8 +787,7 @@ static void mwl_chnl_switch_event(struct work_struct *work)
 
 	scoped_guard(spinlock_bh, &priv->vif_lock) {
 		list_for_each_entry(mwl_vif, &priv->vif_list, list) {
-			vif = container_of((void *)mwl_vif, struct ieee80211_vif,
-					   drv_priv);
+			vif = mwl_vif_to_ieee80211(mwl_vif);
 
 			if (vif->bss_conf.csa_active) {
 				/* The beacon is only given to the firmware once,

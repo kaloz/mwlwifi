@@ -17,6 +17,7 @@
 
 #include <linux/etherdevice.h>
 #include <linux/skbuff.h>
+#include <linux/unaligned.h>
 
 #include "sysadpt.h"
 #include "core.h"
@@ -55,7 +56,7 @@ static void pcie_tx_remove_dma_header(struct sk_buff *skb, __le16 qos)
 	struct pcie_dma_data *dma_data;
 	int hdrlen;
 
-	pfu_dma = (struct pcie_pfu_dma_data *)skb->data;
+	pfu_dma = (void *)skb->data;
 	dma_data = &pfu_dma->dma_data;
 	hdrlen = ieee80211_hdrlen(dma_data->wh.frame_control);
 	if (ieee80211_is_data_qos(dma_data->wh.frame_control)) {
@@ -154,7 +155,7 @@ static void pcie_txbd_ring_delete(struct mwl_priv *priv)
 		skb = pcie_priv->tx_buf_list[num];
 		if (skb) {
 			data_buf = pcie_priv->txbd_ring[num];
-			tx_desc = (struct pcie_tx_desc *)skb->data;
+			tx_desc = (void *)skb->data;
 
 			dma_unmap_single(&(pcie_priv->pdev)->dev,
 					 le64_to_cpu(data_buf->paddr),
@@ -203,7 +204,7 @@ static inline void pcie_tx_skb(struct mwl_priv *priv,
 	const u32 num_tx_buffs = PCIE_MAX_TXRX_BD << PCIE_TX_START_PTR;
 
 	tx_info = IEEE80211_SKB_CB(tx_skb);
-	tx_ctrl = (struct pcie_tx_ctrl *)tx_info->driver_data;
+	tx_ctrl = (void *)tx_info->driver_data;
 	k_conf = tx_info->control.hw_key;
 
 	if (k_conf) {
@@ -219,7 +220,7 @@ static inline void pcie_tx_skb(struct mwl_priv *priv,
 		return;
 	}
 
-	pfu_dma_data = (struct pcie_pfu_dma_data *)tx_skb->data;
+	pfu_dma_data = (void *)tx_skb->data;
 	tx_desc = &pfu_dma_data->tx_desc;
 	dma_data = &pfu_dma_data->dma_data;
 	/* The descriptor is in the skb headroom, which holds stale data. */
@@ -288,7 +289,7 @@ struct sk_buff *pcie_tx_do_amsdu(struct mwl_priv *priv,
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 	struct ieee80211_sta *sta;
 	struct mwl_sta *sta_info;
-	struct pcie_tx_ctrl *tx_ctrl = (struct pcie_tx_ctrl *)tx_info->driver_data;
+	struct pcie_tx_ctrl *tx_ctrl = (void *)tx_info->driver_data;
 	struct ieee80211_tx_info *amsdu_info;
 	struct mwl_amsdu_frag *amsdu;
 	struct ieee80211_hdr *wh;
@@ -310,11 +311,11 @@ struct sk_buff *pcie_tx_do_amsdu(struct mwl_priv *priv,
 	/* potential amsdu size, should add amsdu header 14 bytes +
 	 * maximum padding 3.
 	 */
-	wh = (struct ieee80211_hdr *)tx_skb->data;
+	wh = (void *)tx_skb->data;
 	wh_len = ieee80211_hdrlen(wh->frame_control);
 	len = tx_skb->len - wh_len;
 
-	if (utils_is_crypted((struct ieee80211_hdr *)tx_skb->data)) {
+	if (utils_is_crypted(wh)) {
 		struct ieee80211_key_conf * k_conf;
 		k_conf = tx_info->control.hw_key;
 		if (likely(k_conf)) {
@@ -419,7 +420,7 @@ static void pcie_pfu_tx_done(struct mwl_priv *priv)
 		data_buf = pcie_priv->txbd_ring[wrdoneidx];
 		done_skb = pcie_priv->tx_buf_list[wrdoneidx];
 		if (done_skb) {
-			pfu_dma = (struct pcie_pfu_dma_data *)done_skb->data;
+			pfu_dma = (void *)done_skb->data;
 			tx_desc = &pfu_dma->tx_desc;
 			dma_data = &pfu_dma->dma_data;
 			dma_unmap_single(&(pcie_priv->pdev)->dev,
@@ -432,7 +433,7 @@ static void pcie_pfu_tx_done(struct mwl_priv *priv)
 			wmb(); /* memory barrier */
 
 			info = IEEE80211_SKB_CB(done_skb);
-			tx_ctrl = (struct pcie_tx_ctrl *)info->driver_data;
+			tx_ctrl = (void *)info->driver_data;
 			if (ieee80211_is_data(dma_data->wh.frame_control) ||
 			    ieee80211_is_data_qos(dma_data->wh.frame_control))
 				pcie_tx_prepare_info(priv, tx_ctrl->rate, info);
@@ -512,7 +513,7 @@ void pcie_8997_tx_skbs(struct work_struct *work)
 				break;
 
 			tx_info = IEEE80211_SKB_CB(tx_skb);
-			tx_ctrl = (struct pcie_tx_ctrl *)tx_info->driver_data;
+			tx_ctrl = (void *)tx_info->driver_data;
 
 			/* An A-MSDU put back on the queue is already
 			 * aggregated.
@@ -604,18 +605,18 @@ void pcie_8997_tx_xmit(struct ieee80211_hw *hw,
 	index = skb_get_queue_mapping(skb);
 	sta = control->sta;
 
-	wh = (struct ieee80211_hdr *)skb->data;
+	wh = (void *)skb->data;
 	tx_info = IEEE80211_SKB_CB(skb);
 	mwl_vif = mwl_dev_get_vif(tx_info->control.vif);
 
 	if (ieee80211_is_data_qos(wh->frame_control))
-		qos = le16_to_cpu(*((__le16 *)ieee80211_get_qos_ctl(wh)));
+		qos = get_unaligned_le16(ieee80211_get_qos_ctl(wh));
 	else
 		qos = 0;
 
 	if (ieee80211_is_mgmt(wh->frame_control)) {
 		mgmtframe = true;
-		mgmt = (struct ieee80211_mgmt *)skb->data;
+		mgmt = (void *)skb->data;
 	} else {
 		struct mwl_sta *sta_info;
 
@@ -748,7 +749,7 @@ void pcie_8997_tx_xmit(struct ieee80211_hw *hw,
 		qos |= IEEE80211_QOS_CTL_ACK_POLICY_NORMAL;
 	}
 
-	tx_ctrl = (struct pcie_tx_ctrl *)tx_info->driver_data;
+	tx_ctrl = (void *)tx_info->driver_data;
 	tx_ctrl->sta = sta;
 	tx_ctrl->tx_priority = txpriority;
 	tx_ctrl->qos_ctrl = qos;
@@ -824,7 +825,7 @@ void pcie_8997_tx_del_pkts_via_sta(struct ieee80211_hw *hw,
 		spin_lock_irqsave(&pcie_priv->txq[num].lock, flags);
 		skb_queue_walk_safe(&pcie_priv->txq[num], skb, tmp) {
 			tx_info = IEEE80211_SKB_CB(skb);
-			tx_ctrl = (struct pcie_tx_ctrl *)tx_info->driver_data;
+			tx_ctrl = (void *)tx_info->driver_data;
 			if (tx_ctrl->sta == sta) {
 				__skb_unlink(skb, &pcie_priv->txq[num]);
 				__skb_queue_tail(&free_list, skb);
@@ -851,7 +852,7 @@ void pcie_8997_tx_del_ampdu_pkts(struct ieee80211_hw *hw,
 	spin_lock_irqsave(&pcie_priv->txq[desc_num].lock, flags);
 	skb_queue_walk_safe(&pcie_priv->txq[desc_num], skb, tmp) {
 		tx_info = IEEE80211_SKB_CB(skb);
-		tx_ctrl = (struct pcie_tx_ctrl *)tx_info->driver_data;
+		tx_ctrl = (void *)tx_info->driver_data;
 		if (tx_ctrl->sta == sta) {
 			__skb_unlink(skb, &pcie_priv->txq[desc_num]);
 			__skb_queue_tail(&free_list, skb);
