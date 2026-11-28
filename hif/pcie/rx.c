@@ -229,9 +229,67 @@ static inline void pcie_rx_status(struct mwl_priv *priv,
 	}
 }
 
+/* put back the CCMP header the firmware stripped (open firmware 7.2.240.12+
+ * copies it to the descriptor): mac80211 then checks the packet number
+ * against replays, after its A-MPDU reordering */
+static void pcie_rx_put_ccmp_hdr(struct sk_buff *skb, const u8 *iv)
+{
+	int hdrlen = ieee80211_hdrlen(((struct ieee80211_hdr *)skb->data)->frame_control);
+
+	skb_push(skb, IEEE80211_CCMP_HDR_LEN);
+	memmove(skb->data, skb->data + IEEE80211_CCMP_HDR_LEN, hdrlen);
+	memcpy(skb->data + hdrlen, iv, IEEE80211_CCMP_HDR_LEN);
+	skb->data[hdrlen + 2] = 0;	/* reserved byte, not always 0 in the buffer */
+}
+
+/* Crypto status of a received frame, once its header is in place.
+ *
+ * The open firmware of the 88W8864 (7.2.240.8+) says in the descriptor whether
+ * it decrypted the frame and stripped IV / MIC.  Nothing to add for the others:
+ * pcie_rx_poll_napi() has set their flags.
+ *
+ * Returns the CCMP header the open firmware (7.2.240.12+) copied to the
+ * descriptor when the frame is to get it back (mac80211 then checks the
+ * packet number), NULL otherwise.
+ */
+static const u8 *pcie_rx_crypto_status(struct mwl_priv *priv,
+				       struct pcie_rx_desc *pdesc,
+				       struct sk_buff *skb,
+				       struct ieee80211_rx_status *status)
+{
+	struct ieee80211_hdr *wh = (struct ieee80211_hdr *)skb->data;
+
+	if (!priv->open_fw || !ieee80211_has_protected(wh->frame_control) ||
+	    (status->flag & RX_FLAG_MMIC_ERROR))
+		return NULL;
+
+	if (!(pdesc->fw_flags & MWL_RXD_FW_DECRYPTED)) {
+		/* left as received: mac80211 decrypts it or drops it */
+		status->flag &= ~(RX_FLAG_DECRYPTED | RX_FLAG_IV_STRIPPED |
+				  RX_FLAG_MMIC_STRIPPED);
+		return NULL;
+	}
+	if ((pdesc->fw_flags & MWL_RXD_FW_CCMP_HDR) &&
+	    skb_headroom(skb) >= IEEE80211_CCMP_HDR_LEN) {
+		/* set above for any protected frame: with the IV stripped,
+		 * mac80211 would skip its replay check and take the header
+		 * for payload */
+		status->flag &= ~(RX_FLAG_IV_STRIPPED |
+				  RX_FLAG_MMIC_STRIPPED |
+				  RX_FLAG_PN_VALIDATED);
+		status->flag |= RX_FLAG_DECRYPTED |
+				RX_FLAG_MIC_STRIPPED;
+		return (const u8 *)pdesc->reserved1;
+	}
+	status->flag |= RX_FLAG_IV_STRIPPED | RX_FLAG_DECRYPTED |
+			RX_FLAG_MMIC_STRIPPED | RX_FLAG_PN_VALIDATED;
+	return NULL;
+}
+
 static inline void pcie_rx_process_amsdu(struct mwl_priv *priv,
 					      struct sk_buff *skb,
-					      struct ieee80211_rx_status *status)
+					      struct ieee80211_rx_status *status,
+					      const u8 *iv)
 {
 	struct ieee80211_hdr *wh;
 	u8 *qc;
@@ -263,9 +321,10 @@ static inline void pcie_rx_process_amsdu(struct mwl_priv *priv,
 		if ((len + ETH_HLEN + frame_len) > skb->len)
 			break;
 
-		newskb = dev_alloc_skb(wh_len + frame_len);
+		newskb = dev_alloc_skb(IEEE80211_CCMP_HDR_LEN + wh_len + frame_len);
 		if (!newskb)
 			break;
+		skb_reserve(newskb, IEEE80211_CCMP_HDR_LEN);
 
 		ether_addr_copy(wh->addr3, data + len);
 		ether_addr_copy(wh->addr4, data + len + ETH_ALEN);
@@ -281,6 +340,11 @@ static inline void pcie_rx_process_amsdu(struct mwl_priv *priv,
 		else
 			status->flag &= ~RX_FLAG_AMSDU_MORE;
 		memcpy(IEEE80211_SKB_RXCB(newskb), status, sizeof(*status));
+		if (iv) {
+			/* the subframes share the packet number of the first */
+			pcie_rx_put_ccmp_hdr(newskb, iv);
+			status->flag |= RX_FLAG_ALLOW_SAME_PN;
+		}
 		ieee80211_rx_napi(priv->hw, NULL, newskb, &pcie_priv->napi);
 	}
 
@@ -338,6 +402,7 @@ int pcie_rx_poll_napi(struct napi_struct *napi, int budget)
 	struct ieee80211_hdr *wh;
 	__be16 ethertype;
 	u8 *qc;
+	const u8 *iv;
 
 	desc = &pcie_priv->desc_data[0];
 	curr_hndl = desc->pnext_rx_hndl;
@@ -436,6 +501,8 @@ int pcie_rx_poll_napi(struct napi_struct *napi, int budget)
 
 		wh = (void *)prx_skb->data;
 
+		iv = pcie_rx_crypto_status(priv, curr_hndl->pdesc, prx_skb, status);
+
 		if (ieee80211_is_data_qos(wh->frame_control)) {
 			qc = ieee80211_get_qos_ctl(wh);
 			hdrlen = ieee80211_hdrlen(wh->frame_control);
@@ -451,9 +518,14 @@ int pcie_rx_poll_napi(struct napi_struct *napi, int budget)
 				*qc |= 7;
 
 			if ((*qc & IEEE80211_QOS_CTL_A_MSDU_PRESENT) && (ieee80211_has_a4(wh->frame_control))) {
-				pcie_rx_process_amsdu(priv, prx_skb, status);
+				pcie_rx_process_amsdu(priv, prx_skb, status, iv);
 				goto refill;
 			}
+		}
+
+		if (iv) {
+			pcie_rx_put_ccmp_hdr(prx_skb, iv);
+			wh = (struct ieee80211_hdr *)prx_skb->data;
 		}
 
 		if(priv->rx_decrypt) {
