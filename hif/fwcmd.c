@@ -2839,9 +2839,16 @@ int mwl_fwcmd_encryption_set_key(struct ieee80211_hw *hw,
 	else {
 		action = ENCR_ACTION_TYPE_SET_GROUP_KEY;
 		if (vif->type == NL80211_IFTYPE_MESH_POINT &&
-		    !ether_addr_equal(mwl_vif->bssid, addr))
+		    !ether_addr_equal(mwl_vif->bssid, addr)) {
+			struct mwl_sta *sta_info = utils_find_sta(priv, addr);
+
 			pcmd->key_param.key_info |=
 				cpu_to_le32(ENCR_KEY_FLAG_RXGROUPKEY);
+			if (sta_info && sta_info->grp_stnid)
+				pcmd->key_param.key_info |=
+					cpu_to_le32(sta_info->grp_stnid <<
+						    ENCR_KEY_FLAG_GRP_STNID_SHIFT);
+		}
 	}
 
 	switch (key->cipher) {

@@ -526,6 +526,8 @@ struct mwl_sta {
 	struct mwl_vif *mwl_vif;
 	u16 stnid;
 	u16 sta_stnid;
+	u16 grp_stnid;		/* mesh: station id reserved for the key slot of
+				 * the peer's group key */
 	bool wds;
 	bool is_mesh_node;
 	bool is_ampdu_allowed;
