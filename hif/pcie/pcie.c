@@ -1298,8 +1298,9 @@ static void pcie_rx_account(struct mwl_priv *priv,
 			return;
 		break;
 	case RX_RATE_INFO_FORMAT_11N:
-		if ((sig1 & 0x3f) >= 16)
-			return;
+		/* MCS 16-31 are three and four streams, which the AP
+		 * receives too.
+		 */
 		bw = (sig1 >> 7) & 0x1;
 		gi = (sig2 >> 7) & 0x1;
 		rate_mcs = sig1 & 0x3F;
@@ -1309,9 +1310,16 @@ static void pcie_rx_account(struct mwl_priv *priv,
 	case RX_RATE_INFO_FORMAT_11AC:
 		if (((sig2 >> 4) & 0xf) >= 10)
 			return;
-		nss = (sig1 >> 10) & 0x3;
-		if (!nss)
-			return;
+		/* VHT-SIG-A1 B10-B12 hold the space-time streams minus one,
+		 * and STBC (B3) sends each spatial stream on two of them.
+		 * nss is kept as spatial streams minus one.
+		 */
+		nss = (sig1 >> 10) & 0x7;
+		if (sig1 & BIT(3)) {
+			if (!nss) /* STBC needs two */
+				return;
+			nss = (nss + 1) / 2 - 1;
+		}
 		bw = sig1 & 0x3;
 		gi = sig2 & 0x1;
 		rate_mcs = (sig2 >> 4) & 0xF;
