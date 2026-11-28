@@ -236,12 +236,6 @@ static void mwl_process_fw_props(struct mwl_priv *priv)
 	struct device *dev = priv->dev;
 	u32 chainmask[2];
 
-	/* The value is ignored: the property's presence disables the band. */
-	if (device_property_present(dev, "marvell,2ghz"))
-		priv->disable_2g = true;
-	if (device_property_present(dev, "marvell,5ghz"))
-		priv->disable_5g = true;
-
 	/* <tx rx>; ignored unless both cells are present */
 	if (!device_property_read_u32_array(dev, "marvell,chainmask",
 					    chainmask, ARRAY_SIZE(chainmask))) {
@@ -605,44 +599,66 @@ static void mwl_set_caps(struct mwl_priv *priv)
 	hw = priv->hw;
 
 	/* set up band information for 2.4G */
-	if (!priv->disable_2g) {
-		BUILD_BUG_ON(sizeof(priv->channels_24) !=
-			     sizeof(mwl_channels_24));
-		memcpy(priv->channels_24, mwl_channels_24,
-		       sizeof(mwl_channels_24));
+	BUILD_BUG_ON(sizeof(priv->channels_24) != sizeof(mwl_channels_24));
+	memcpy(priv->channels_24, mwl_channels_24, sizeof(mwl_channels_24));
 
-		BUILD_BUG_ON(sizeof(priv->rates_24) != sizeof(mwl_rates_24));
-		memcpy(priv->rates_24, mwl_rates_24, sizeof(mwl_rates_24));
+	BUILD_BUG_ON(sizeof(priv->rates_24) != sizeof(mwl_rates_24));
+	memcpy(priv->rates_24, mwl_rates_24, sizeof(mwl_rates_24));
 
-		priv->band_24.band = NL80211_BAND_2GHZ;
-		priv->band_24.channels = priv->channels_24;
-		priv->band_24.n_channels = ARRAY_SIZE(mwl_channels_24);
-		priv->band_24.bitrates = priv->rates_24;
-		priv->band_24.n_bitrates = ARRAY_SIZE(mwl_rates_24);
+	priv->band_24.band = NL80211_BAND_2GHZ;
+	priv->band_24.channels = priv->channels_24;
+	priv->band_24.n_channels = ARRAY_SIZE(mwl_channels_24);
+	priv->band_24.bitrates = priv->rates_24;
+	priv->band_24.n_bitrates = ARRAY_SIZE(mwl_rates_24);
 
-		hw->wiphy->bands[NL80211_BAND_2GHZ] = &priv->band_24;
-	}
+	hw->wiphy->bands[NL80211_BAND_2GHZ] = &priv->band_24;
 
 	/* set up band information for 5G */
-	if (!priv->disable_5g) {
-		BUILD_BUG_ON(sizeof(priv->channels_50) !=
-			     sizeof(mwl_channels_50));
-		memcpy(priv->channels_50, mwl_channels_50,
-		       sizeof(mwl_channels_50));
+	BUILD_BUG_ON(sizeof(priv->channels_50) != sizeof(mwl_channels_50));
+	memcpy(priv->channels_50, mwl_channels_50, sizeof(mwl_channels_50));
 
-		BUILD_BUG_ON(sizeof(priv->rates_50) != sizeof(mwl_rates_50));
-		memcpy(priv->rates_50, mwl_rates_50, sizeof(mwl_rates_50));
+	BUILD_BUG_ON(sizeof(priv->rates_50) != sizeof(mwl_rates_50));
+	memcpy(priv->rates_50, mwl_rates_50, sizeof(mwl_rates_50));
 
-		priv->band_50.band = NL80211_BAND_5GHZ;
-		priv->band_50.channels = priv->channels_50;
-		priv->band_50.n_channels = ARRAY_SIZE(mwl_channels_50);
-		priv->band_50.bitrates = priv->rates_50;
-		priv->band_50.n_bitrates = ARRAY_SIZE(mwl_rates_50);
+	priv->band_50.band = NL80211_BAND_5GHZ;
+	priv->band_50.channels = priv->channels_50;
+	priv->band_50.n_channels = ARRAY_SIZE(mwl_channels_50);
+	priv->band_50.bitrates = priv->rates_50;
+	priv->band_50.n_bitrates = ARRAY_SIZE(mwl_rates_50);
 
-		hw->wiphy->bands[NL80211_BAND_5GHZ] = &priv->band_50;
-	}
+	hw->wiphy->bands[NL80211_BAND_5GHZ] = &priv->band_50;
 
 	mwl_update_stream_caps(priv);
+}
+
+static bool mwl_band_usable(const struct ieee80211_supported_band *sband)
+{
+	int i;
+
+	for (i = 0; i < sband->n_channels; i++)
+		if (!(sband->channels[i].flags & IEEE80211_CHAN_DISABLED))
+			return true;
+
+	return false;
+}
+
+/* ieee80211-freq-limit only disables the channels outside it. Drop a band
+ * left without any, so that it isn't advertised to user space.
+ */
+static void mwl_apply_freq_limits(struct mwl_priv *priv)
+{
+	struct wiphy *wiphy = priv->hw->wiphy;
+
+	wiphy_read_of_freq_limits(wiphy);
+
+	if (!mwl_band_usable(&priv->band_24)) {
+		wiphy->bands[NL80211_BAND_2GHZ] = NULL;
+		priv->disable_2g = true;
+	}
+	if (!mwl_band_usable(&priv->band_50)) {
+		wiphy->bands[NL80211_BAND_5GHZ] = NULL;
+		priv->disable_5g = true;
+	}
 }
 
 static void mwl_heartbeat_handle(struct work_struct *work)
@@ -1037,7 +1053,7 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	priv->led_blink_rate = LED_BLINK_RATE_MID;
 	mwl_fwcmd_led_ctrl(hw, priv->led_blink_enable, priv->led_blink_rate);
 
-	wiphy_read_of_freq_limits(hw->wiphy);
+	mwl_apply_freq_limits(priv);
 
 	/* Install the handler before mac80211 can call start(), which
 	 * unmasks the device's interrupts: when the module loads after

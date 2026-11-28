@@ -43,11 +43,8 @@ mac80211 driver for the Marvell 88W8x64 802.11ac chip
         wifi@0,0 {
             reg = <0x0000 0 0 0 0>;
 
-            #Disable 2g band
-            marvell,2ghz = <0>;
-
-            #Disable 5g band
-            marvell,5ghz = <0>;
+            #Limit the radio to 5 GHz; a band left without channels is not registered. Use <2400000 2500000> for 2.4 GHz only.
+            ieee80211-freq-limit = <4900000 5900000>;
 
             #Specify antenna number, default is 4x4. For WRT1200AC, you must set these values to 2x2.
             marvell,chainmask = <4 4>;
@@ -73,7 +70,7 @@ mac80211 driver for the Marvell 88W8x64 802.11ac chip
     };
     ```
 
-    The first node whose country or regdomain matches is used, so list countries before regions. Each table entry is `<channel setcap power[16] cdd txantenna2>`. The generic `ieee80211-freq-limit` property is supported as well.
+    The first node whose country or regdomain matches is used, so list countries before regions. Each table entry is `<channel setcap power[16] cdd txantenna2>`.
 
     To see if your device needs/accepts an external power table or not, run the following:
     ```sh
