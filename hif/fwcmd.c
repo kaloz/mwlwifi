@@ -2515,6 +2515,24 @@ int mwl_fwcmd_set_new_stn_add(struct ieee80211_hw *hw,
 	return 0;
 }
 
+/* True when the vif's rate mask leaves an HT peer without any HT MCS.  Such a
+ * peer must not keep or open A-MPDU sessions: an A-MPDU needs an HT PPDU, and
+ * the firmware keeps aggregating the frames of a block-ack session it then
+ * sends at a legacy rate, which the peer drops (seen: 100 % loss).
+ */
+bool mwl_fwcmd_sta_ht_masked_out(struct ieee80211_hw *hw,
+				 struct ieee80211_vif *vif,
+				 struct ieee80211_sta *sta)
+{
+	struct peer_info pi = {};
+
+	if (!sta->deflink.ht_cap.ht_supported)
+		return false;
+	mwl_fwcmd_peer_rates(hw, vif, sta, &pi);
+	return !(pi.ht_rates[0] | pi.ht_rates[1] | pi.ht_rates[2] |
+		 pi.ht_rates[3]);
+}
+
 int mwl_fwcmd_set_sta_rates(struct ieee80211_hw *hw,
 			    struct ieee80211_vif *vif,
 			    struct ieee80211_sta *sta)

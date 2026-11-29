@@ -1145,6 +1145,12 @@ static int mwl_mac80211_ampdu_action(struct ieee80211_hw *hw,
 		}
 		break;
 	case IEEE80211_AMPDU_TX_START:
+		if (mwl_fwcmd_sta_ht_masked_out(hw, vif, sta)) {
+			if (stream)
+				mwl_fwcmd_remove_stream(hw, stream);
+			rc = -EOPNOTSUPP;
+			break;
+		}
 		if (!sta_info->is_ampdu_allowed) {
 			wiphy_warn(hw->wiphy, "ampdu not allowed\n");
 			rc = -EPERM;
@@ -1289,11 +1295,16 @@ static void mwl_mac80211_rate_mask_sta(void *data, struct ieee80211_sta *sta)
 {
 	struct mwl_rate_mask_iter *it = data;
 	struct mwl_sta *sta_info = mwl_dev_get_sta(sta);
+	int tid;
 
 	if (sta_info->mwl_vif != mwl_dev_get_vif(it->vif))
 		return;
 	if (mwl_fwcmd_set_sta_rates(it->hw, it->vif, sta))
 		it->rc = -EIO;
+	/* no HT rate left: no A-MPDU (see mwl_fwcmd_sta_ht_masked_out()) */
+	if (mwl_fwcmd_sta_ht_masked_out(it->hw, it->vif, sta))
+		for (tid = 0; tid < IEEE80211_NUM_TIDS; tid++)
+			ieee80211_stop_tx_ba_session(sta, tid);
 }
 
 /* iw set bitrates: the mask is kept per vif and ANDed into each peer's rate
