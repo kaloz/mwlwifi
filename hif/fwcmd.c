@@ -72,6 +72,7 @@ char *mwl_fwcmd_get_cmd_string(unsigned short cmd)
 		{ HOSTCMD_CMD_BSS_START, "BssStart" },
 		{ HOSTCMD_CMD_AP_BEACON, "SetApBeacon" },
 		{ HOSTCMD_CMD_SET_NEW_STN, "SetNewStation" },
+		{ HOSTCMD_CMD_SET_STA_RATES, "SetStationRates" },
 		{ HOSTCMD_CMD_SET_APMODE, "SetApMode" },
 		{ HOSTCMD_CMD_SET_SWITCH_CHANNEL, "SetSwitchChannel" },
 		{ HOSTCMD_CMD_UPDATE_ENCRYPTION, "UpdateEncryption" },
@@ -2372,6 +2373,100 @@ int mwl_fwcmd_set_beacon(struct ieee80211_hw *hw,
 	return rc;
 }
 
+/* VHT rx MCS map code of one stream (0: MCS 0-7, 1: 0-8, 2: 0-9, 3: none)
+ * allowed by an iw MCS bitmap: the firmware only knows a highest MCS, so the
+ * mask can lower it to 7, 8 or 9 or drop the stream, not remove lower MCS.
+ */
+static u32 mwl_vht_mask_code(u16 m)
+{
+	if (!(m & 0x3ff))
+		return 3;
+	if (m & BIT(9))
+		return 2;
+	if (m & BIT(8))
+		return 1;
+	return 0;
+}
+
+/* The peer rate block of SET_NEW_STN / SET_STA_RATES: what the station
+ * supports, ANDed with the vif's iw bitrate mask when one is set.  Kept
+ * unmasked when the mask would leave no legacy and no HT rate at all.
+ */
+static void mwl_fwcmd_peer_rates(struct ieee80211_hw *hw,
+				 struct ieee80211_vif *vif,
+				 struct ieee80211_sta *sta,
+				 struct peer_info *pi)
+{
+	struct mwl_vif *mwl_vif = mwl_dev_get_vif(vif);
+	enum nl80211_band band = hw->conf.chandef.chan->band;
+	const struct cfg80211_bitrate_mask *m = NULL;
+	u32 rates = sta->deflink.supp_rates[band];
+	u16 ht_cap = sta->deflink.ht_cap.cap;
+	u8 ht[4] = { 0 };
+	int i;
+
+	if (mwl_vif->rate_mask_set)
+		m = &mwl_vif->rate_mask;
+
+	if (sta->deflink.ht_cap.ht_supported)
+		for (i = 0; i < 4 && i < sta->deflink.rx_nss; i++)
+			ht[i] = sta->deflink.ht_cap.mcs.rx_mask[i];
+
+	if (m) {
+		u32 r = rates & m->control[band].legacy;
+		bool any = !!r;
+		u8 h[4];
+
+		for (i = 0; i < 4; i++) {
+			h[i] = ht[i] & m->control[band].ht_mcs[i];
+			any |= !!h[i];
+		}
+		if (any) {
+			rates = r;
+			memcpy(ht, h, sizeof(ht));
+		}
+		if (m->control[band].gi == NL80211_TXRATE_FORCE_LGI)
+			ht_cap &= ~(IEEE80211_HT_CAP_SGI_20 |
+				    IEEE80211_HT_CAP_SGI_40);
+	}
+
+	if (band != NL80211_BAND_2GHZ)
+		rates <<= 5;
+	pi->legacy_rate_bitmap = cpu_to_le32(rates);
+
+	if (sta->deflink.ht_cap.ht_supported) {
+		memcpy(pi->ht_rates, ht, sizeof(ht));
+		pi->ht_cap_info = cpu_to_le16(ht_cap);
+		pi->mac_ht_param_info =
+			(sta->deflink.ht_cap.ampdu_factor & 3) |
+			((sta->deflink.ht_cap.ampdu_density & 7) << 2);
+	}
+
+	if (sta->deflink.vht_cap.vht_supported) {
+		u32 vcap = sta->deflink.vht_cap.cap, map;
+
+		map = (*((u32 *)&sta->deflink.vht_cap.vht_mcs.rx_mcs_map)) |
+			((0x0000FFFF >> (sta->deflink.rx_nss * 2))
+			 << (sta->deflink.rx_nss * 2));
+		if (m && band == NL80211_BAND_5GHZ) {
+			for (i = 0; i < NL80211_VHT_NSS_MAX; i++) {
+				u32 p = (map >> (2 * i)) & 3;
+				u32 c = mwl_vht_mask_code(m->control[band].vht_mcs[i]);
+
+				if (p != 3)
+					p = c == 3 ? 3 : min(p, c);
+				map = (map & ~(3u << (2 * i))) | (p << (2 * i));
+			}
+			if (m->control[band].gi == NL80211_TXRATE_FORCE_LGI)
+				vcap &= ~(IEEE80211_VHT_CAP_SHORT_GI_80 |
+					  IEEE80211_VHT_CAP_SHORT_GI_160);
+		}
+		pi->vht_max_rx_mcs = cpu_to_le32(map);
+		pi->vht_cap = cpu_to_le32(vcap);
+		pi->vht_rx_channel_width = sta->deflink.bandwidth;
+	}
+}
+
 int mwl_fwcmd_set_new_stn_add(struct ieee80211_hw *hw,
 			      struct ieee80211_vif *vif,
 			      struct ieee80211_sta *sta)
@@ -2380,7 +2475,6 @@ int mwl_fwcmd_set_new_stn_add(struct ieee80211_hw *hw,
 	struct mwl_vif *mwl_vif;
 	struct mwl_sta *sta_info;
 	struct hostcmd_cmd_set_new_stn *pcmd;
-	u32 rates;
 
 	mwl_vif = mwl_dev_get_vif(vif);
 	sta_info = mwl_dev_get_sta(sta);
@@ -2404,40 +2498,7 @@ int mwl_fwcmd_set_new_stn_add(struct ieee80211_hw *hw,
 		pcmd->if_type = cpu_to_le16(1);
 	ether_addr_copy(pcmd->mac_addr, sta->addr);
 
-	if (hw->conf.chandef.chan->band == NL80211_BAND_2GHZ)
-		rates = sta->deflink.supp_rates[NL80211_BAND_2GHZ];
-	else
-		rates = sta->deflink.supp_rates[NL80211_BAND_5GHZ] << 5;
-	pcmd->peer_info.legacy_rate_bitmap = cpu_to_le32(rates);
-
-	if (sta->deflink.ht_cap.ht_supported) {
-		int i;
-
-		for (i = 0; i < 4; i++) {
-			if (i < sta->deflink.rx_nss) {
-				pcmd->peer_info.ht_rates[i] =
-					sta->deflink.ht_cap.mcs.rx_mask[i];
-			} else {
-				pcmd->peer_info.ht_rates[i] = 0;
-			}
-		}
-		pcmd->peer_info.ht_cap_info = cpu_to_le16(sta->deflink.ht_cap.cap);
-		pcmd->peer_info.mac_ht_param_info =
-			(sta->deflink.ht_cap.ampdu_factor & 3) |
-			((sta->deflink.ht_cap.ampdu_density & 7) << 2);
-	}
-
-	if (sta->deflink.vht_cap.vht_supported) {
-		u32 rx_mcs_map_mask = 0;
-
-		rx_mcs_map_mask = ((0x0000FFFF) >> (sta->deflink.rx_nss * 2))
-			<< (sta->deflink.rx_nss * 2);
-		pcmd->peer_info.vht_max_rx_mcs =
-			cpu_to_le32((*((u32 *)
-			&sta->deflink.vht_cap.vht_mcs.rx_mcs_map)) | rx_mcs_map_mask);
-		pcmd->peer_info.vht_cap = cpu_to_le32(sta->deflink.vht_cap.cap);
-		pcmd->peer_info.vht_rx_channel_width = sta->deflink.bandwidth;
-	}
+	mwl_fwcmd_peer_rates(hw, vif, sta, &pcmd->peer_info);
 
 	pcmd->is_qos_sta = sta->wme;
 	pcmd->qos_info = ((sta->uapsd_queues << 4) | (sta->max_sp << 1));
@@ -2456,6 +2517,38 @@ int mwl_fwcmd_set_new_stn_add(struct ieee80211_hw *hw,
 			mutex_unlock(&priv->fwcmd_mutex);
 			return -EIO;
 		}
+	}
+
+	mutex_unlock(&priv->fwcmd_mutex);
+
+	return 0;
+}
+
+int mwl_fwcmd_set_sta_rates(struct ieee80211_hw *hw,
+			    struct ieee80211_vif *vif,
+			    struct ieee80211_sta *sta)
+{
+	struct mwl_priv *priv = hw->priv;
+	struct mwl_vif *mwl_vif = mwl_dev_get_vif(vif);
+	struct hostcmd_cmd_set_sta_rates *pcmd;
+
+	if (!priv->open_fw)
+		return -EOPNOTSUPP;
+
+	pcmd = (struct hostcmd_cmd_set_sta_rates *)&priv->pcmd_buf[0];
+
+	mutex_lock(&priv->fwcmd_mutex);
+
+	memset(pcmd, 0x00, sizeof(*pcmd));
+	pcmd->cmd_hdr.cmd = cpu_to_le16(HOSTCMD_CMD_SET_STA_RATES);
+	pcmd->cmd_hdr.len = cpu_to_le16(sizeof(*pcmd));
+	pcmd->cmd_hdr.macid = mwl_vif->macid;
+	ether_addr_copy(pcmd->mac_addr, sta->addr);
+	mwl_fwcmd_peer_rates(hw, vif, sta, &pcmd->peer_info);
+
+	if (mwl_hif_exec_cmd(hw, HOSTCMD_CMD_SET_STA_RATES)) {
+		mutex_unlock(&priv->fwcmd_mutex);
+		return -EIO;
 	}
 
 	mutex_unlock(&priv->fwcmd_mutex);

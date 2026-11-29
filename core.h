@@ -459,6 +459,9 @@ struct mwl_vif {
 	u16 beacon_seqno;            /* beacons only, owned by the timer */
 	struct sk_buff_head bcq;     /* group data held until the DTIM beacon */
 	spinlock_t seqno_lock;       /* protects seqno */
+	/* iw set bitrates: mask ANDed into every peer's rate block */
+	bool rate_mask_set;
+	struct cfg80211_bitrate_mask rate_mask;
 };
 
 /* AP group-addressed data: with software beacons the driver holds it until
