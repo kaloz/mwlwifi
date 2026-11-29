@@ -280,7 +280,7 @@ static void mwl_fwcmd_parse_beacon(struct mwl_priv *priv,
 		return;
 
 	beacon_info = &vif->beacon_info;
-	memset(beacon_info, 0, sizeof(struct beacon_info));
+	memset(beacon_info, 0, sizeof(*beacon_info));
 	beacon_info->ie_ht_ptr = &beacon_info->ie_list_ht[0];
 	beacon_info->ie_vht_ptr = &beacon_info->ie_list_vht[0];
 

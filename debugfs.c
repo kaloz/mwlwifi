@@ -1020,7 +1020,7 @@ static ssize_t mwl_debugfs_ba_hist_write(struct file *file,
 		return -EINVAL;
 	}
 
-	ba_stats = kcalloc(ACNT_BA_SIZE, sizeof(*ba_stats), GFP_KERNEL);
+	ba_stats = kzalloc_objs(*ba_stats, ACNT_BA_SIZE);
 	if (!ba_stats) {
 		ret = -ENOMEM;
 		return ret;

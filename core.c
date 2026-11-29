@@ -25,6 +25,7 @@
 #include "debugfs.h"
 #include "hif/fwcmd.h"
 #include "hif/hif-ops.h"
+#include "compat.h"
 
 #define INVALID_WATCHDOG 0xAA
 
@@ -349,8 +350,7 @@ static void mwl_load_pwr_tbl(struct mwl_priv *priv, const char *alpha2)
 	if (fwnode_property_read_u32_array(fw, "table", cells, count))
 		goto free;
 
-	for (i = 0; i < SYSADPT_MAX_NUM_CHANNELS; i++)
-		memset(&priv->tx_pwr_tbl[i], 0, sizeof(struct mwl_tx_pwr_tbl));
+	memset(priv->tx_pwr_tbl, 0, sizeof(priv->tx_pwr_tbl));
 
 	val = cells;
 	for (i = 0; i < entries; i++) {
@@ -971,8 +971,7 @@ static int mwl_wl_init(struct mwl_priv *priv)
 
 	if (priv->chip_type == MWL8964) {
 		addr_num = SYSADPT_NUM_OF_AP + SYSADPT_NUM_OF_CLIENT;
-		hw->wiphy->addresses =
-			kcalloc(addr_num, sizeof(*mac_addr), GFP_KERNEL);
+		hw->wiphy->addresses = kzalloc_objs(*mac_addr, addr_num);
 		if (!hw->wiphy->addresses) {
 			rc = -ENOMEM;
 			goto err_addresses;
@@ -1160,8 +1159,7 @@ struct ieee80211_hw *mwl_alloc_hw(int bus_type,
 	priv->debug_ampdu = false;
 	priv->rx_decrypt = false;
 	priv->ampdu_num = mwl_hif_get_ampdu_num(hw);
-	priv->ampdu = devm_kzalloc(dev, priv->ampdu_num * sizeof(*priv->ampdu),
-				   GFP_KERNEL);
+	priv->ampdu = devm_kzalloc_objs(dev, *priv->ampdu, priv->ampdu_num);
 	if (!priv->ampdu) {
 		ieee80211_free_hw(hw);
 		return NULL;
@@ -1171,9 +1169,7 @@ struct ieee80211_hw *mwl_alloc_hw(int bus_type,
 		priv->stnid_num = SYSADPT_MAX_STA_SC4;
 	else
 		priv->stnid_num = SYSADPT_MAX_STA;
-	priv->stnid = devm_kzalloc(dev,
-				   priv->stnid_num * sizeof(struct mwl_stnid),
-				   GFP_KERNEL);
+	priv->stnid = devm_kzalloc_objs(dev, *priv->stnid, priv->stnid_num);
 	if (!priv->stnid) {
 		ieee80211_free_hw(hw);
 		return NULL;
