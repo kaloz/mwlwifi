@@ -1279,6 +1279,45 @@ static void mwl_mac80211_sw_scan_complete(struct ieee80211_hw *hw,
 	priv->sw_scanning = false;
 }
 
+struct mwl_rate_mask_iter {
+	struct ieee80211_hw *hw;
+	struct ieee80211_vif *vif;
+	int rc;
+};
+
+static void mwl_mac80211_rate_mask_sta(void *data, struct ieee80211_sta *sta)
+{
+	struct mwl_rate_mask_iter *it = data;
+	struct mwl_sta *sta_info = mwl_dev_get_sta(sta);
+
+	if (sta_info->mwl_vif != mwl_dev_get_vif(it->vif))
+		return;
+	if (mwl_fwcmd_set_sta_rates(it->hw, it->vif, sta))
+		it->rc = -EIO;
+}
+
+/* iw set bitrates: the mask is kept per vif and ANDed into each peer's rate
+ * block, now through SET_STA_RATES (the firmware rebuilds the ladder) and at
+ * every later SET_NEW_STN, so it survives a re-peering.
+ */
+static int mwl_mac80211_set_bitrate_mask(struct ieee80211_hw *hw,
+					 struct ieee80211_vif *vif,
+					 const struct cfg80211_bitrate_mask *mask)
+{
+	struct mwl_priv *priv = hw->priv;
+	struct mwl_vif *mwl_vif = mwl_dev_get_vif(vif);
+	struct mwl_rate_mask_iter it = { .hw = hw, .vif = vif };
+
+	if (!priv->open_fw)
+		return -EOPNOTSUPP;
+
+	mwl_vif->rate_mask = *mask;
+	mwl_vif->rate_mask_set = true;
+	ieee80211_iterate_stations_mtx(hw, mwl_mac80211_rate_mask_sta, &it);
+
+	return it.rc;
+}
+
 const struct ieee80211_ops mwl_mac80211_ops = {
 	.tx                 = mwl_mac80211_tx,
 	.start              = mwl_mac80211_start,
@@ -1299,6 +1338,7 @@ const struct ieee80211_ops mwl_mac80211_ops = {
 	.pre_channel_switch = mwl_mac80211_chnl_switch,
 	.sw_scan_start      = mwl_mac80211_sw_scan_start,
 	.sw_scan_complete   = mwl_mac80211_sw_scan_complete,
+	.set_bitrate_mask   = mwl_mac80211_set_bitrate_mask,
 	.wake_tx_queue	    = ieee80211_handle_wake_tx_queue,
 	.add_chanctx        = ieee80211_emulate_add_chanctx,
 	.remove_chanctx     = ieee80211_emulate_remove_chanctx,
