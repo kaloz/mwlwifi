@@ -38,6 +38,12 @@
 #endif
 
 #define MAX_WAIT_FW_COMPLETE_ITERATIONS 10000
+/* After this many commands in a row without a response, stop waiting long for
+ * the firmware: callers hold the wiphy mutex, so a hung firmware would stall
+ * everything that configures or queries wireless.
+ */
+#define FW_CMD_HUNG_COUNT               3
+#define FW_CMD_HUNG_ITERATIONS          100
 #define CHECK_BA_TRAFFIC_TIME           HZ  /* 1 sec */
 #define CHECK_TX_DONE_TIME              50  /* msec */
 
@@ -161,7 +167,7 @@ static bool pcie_chk_adapter(struct pcie_priv *pcie_priv)
 		return false;
 	}
 
-	if (priv->cmd_timeout)
+	if (priv->cmd_timeouts)
 		wiphy_debug(priv->hw->wiphy, "MACREG_REG_INT_CODE: 0x%04x\n",
 			    regval);
 
@@ -181,15 +187,19 @@ static int pcie_wait_complete(struct mwl_priv *priv, unsigned short cmd)
 	unsigned int curr_iteration = MAX_WAIT_FW_COMPLETE_ITERATIONS;
 	unsigned short int_code = 0;
 
+	if (priv->cmd_timeouts >= FW_CMD_HUNG_COUNT)
+		curr_iteration = FW_CMD_HUNG_ITERATIONS;
+
 	do {
 		int_code = le16_to_cpu(*((__le16 *)&priv->pcmd_buf[0]));
 		usleep_range(1000, 2000);
 	} while ((int_code != cmd) && (--curr_iteration) && !priv->rmmod);
 
 	if (curr_iteration == 0) {
-		wiphy_err(priv->hw->wiphy, "cmd 0x%04x=%s timed out\n",
-			  cmd, mwl_fwcmd_get_cmd_string(cmd));
-		wiphy_err(priv->hw->wiphy, "return code: 0x%04x\n", int_code);
+		wiphy_err_ratelimited(priv->hw->wiphy,
+				      "cmd 0x%04x=%s timed out, return code 0x%04x\n",
+				      cmd, mwl_fwcmd_get_cmd_string(cmd),
+				      int_code);
 		return -EIO;
 	}
 
@@ -488,9 +498,10 @@ static int pcie_exec_cmd(struct ieee80211_hw *hw, unsigned short cmd)
 				    cmd, mwl_fwcmd_get_cmd_string(cmd));
 		pcie_send_cmd(pcie_priv);
 		if (pcie_wait_complete(priv, 0x8000 | cmd)) {
-			wiphy_err(priv->hw->wiphy, "timeout: 0x%04x\n", cmd);
 			priv->in_send_cmd = false;
-			priv->cmd_timeout = true;
+			if (++priv->cmd_timeouts == FW_CMD_HUNG_COUNT)
+				wiphy_err(hw->wiphy,
+					  "firmware stopped responding\n");
 			if (priv->heartbeat)
 				vendor_cmd_basic_event(
 					hw->wiphy,
@@ -503,8 +514,12 @@ static int pcie_exec_cmd(struct ieee80211_hw *hw, unsigned short cmd)
 		busy = true;
 	}
 
-	if (!busy)
+	if (!busy) {
 		priv->in_send_cmd = false;
+		if (priv->cmd_timeouts >= FW_CMD_HUNG_COUNT)
+			wiphy_info(hw->wiphy, "firmware responds again\n");
+		priv->cmd_timeouts = 0;
+	}
 
 	return 0;
 }

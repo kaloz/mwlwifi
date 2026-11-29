@@ -253,7 +253,8 @@ struct mwl_priv {
 	unsigned short *pcmd_buf;    /* pointer to CmdBuf (virtual)  */
 	dma_addr_t pphys_cmd_buf;    /* pointer to CmdBuf (physical) */
 	bool in_send_cmd;
-	bool cmd_timeout;
+	/* firmware commands in a row that got no response */
+	unsigned int cmd_timeouts;
 	bool rmmod;
 	int heartbeat;
 	unsigned long jiffies_ampdu;
