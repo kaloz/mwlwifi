@@ -940,7 +940,11 @@ void pcie_8864_tx_xmit(struct ieee80211_hw *hw,
 				return;
 			}
 		} else {
-			if (mwl_fwcmd_ampdu_allowed(sta, tid)) {
+			/* no A-MPDU for a peer the rate mask left without HT */
+			if (mwl_fwcmd_ampdu_allowed(sta, tid) &&
+			    !(tx_info->control.vif &&
+			      mwl_fwcmd_sta_ht_masked_out(hw, tx_info->control.vif,
+							  sta))) {
 				stream = mwl_fwcmd_add_stream(hw, sta, tid);
 
 				if (stream)
