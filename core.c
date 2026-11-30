@@ -188,6 +188,19 @@ err:
 	return -EIO;
 }
 
+/* The open-source 88W8864 firmware announces itself by its release number
+ * (7.2.240.x); each feature the driver relies on came with a given patch
+ * level of it.
+ */
+static bool mwl_open_fw_at_least(struct mwl_priv *priv, u32 patch)
+{
+	u32 rel = priv->hw_data.fw_release_num;
+
+	return priv->chip_type == MWL8864 &&
+	       (rel & MWL_OPEN_FW_MASK) == MWL_OPEN_FW_RELEASE &&
+	       (rel & ~MWL_OPEN_FW_MASK) >= patch;
+}
+
 static int mwl_init_firmware(struct mwl_priv *priv, const char *fw_name,
 			     const char *cal_name, const char *txpwrlmt_name)
 {
@@ -882,6 +895,23 @@ static int mwl_wl_init(struct mwl_priv *priv)
 		goto err_thermal_register;
 	}
 
+	/* The 88W8864 runs the open-source firmware (88w8864-firmware,
+	 * firmware/os) only: it announces itself by its release number, and
+	 * from MWL_OPEN_FW_MIN on it has everything the driver relies on.
+	 */
+	if (priv->chip_type == MWL8864) {
+		if (!mwl_open_fw_at_least(priv, MWL_OPEN_FW_MIN)) {
+			u32 rel = priv->hw_data.fw_release_num;
+
+			wiphy_err(hw->wiphy,
+				  "88W8864 needs the open-source firmware 7.2.240.%u or later, found %u.%u.%u.%u\n",
+				  MWL_OPEN_FW_MIN, (rel >> 24) & 0xff,
+				  (rel >> 16) & 0xff, (rel >> 8) & 0xff, rel & 0xff);
+			rc = -ENODEV;
+			goto err_open_fw;
+		}
+		priv->open_fw = true;
+	}
 	SET_IEEE80211_PERM_ADDR(hw, priv->hw_data.mac_addr);
 
 	if (priv->chip_type == MWL8964) {
@@ -1003,6 +1033,7 @@ err_register_hw:
 	hw->wiphy->addresses = NULL;
 	hw->wiphy->n_addresses = 0;
 err_addresses:
+err_open_fw:
 	mwl_thermal_unregister(priv);
 err_thermal_register:
 	mwl_hif_deinit(hw);
