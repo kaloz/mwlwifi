@@ -2399,6 +2399,14 @@ static void mwl_fwcmd_peer_rates(struct ieee80211_hw *hw,
 	if (mwl_vif->rate_mask_set)
 		m = &mwl_vif->rate_mask;
 
+	/* The firmware picks the channel width from the HT capability: a peer
+	 * able to do 40 MHz but linked at 20 MHz (a mesh peer at HT20 on our
+	 * HT40 radio) must not get 40 MHz frames.
+	 */
+	if (sta->deflink.bandwidth < IEEE80211_STA_RX_BW_40)
+		ht_cap &= ~(IEEE80211_HT_CAP_SUP_WIDTH_20_40 |
+			    IEEE80211_HT_CAP_SGI_40);
+
 	if (sta->deflink.ht_cap.ht_supported)
 		for (i = 0; i < 4 && i < sta->deflink.rx_nss; i++)
 			ht[i] = sta->deflink.ht_cap.mcs.rx_mask[i];
