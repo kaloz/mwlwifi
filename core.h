@@ -239,6 +239,7 @@ struct mwl_priv {
 
 	bool use_short_slot;
 	bool use_short_preamble;
+	int mgmt_rate;		/* management / group frame rate sent to the fw */
 
 	struct {
 		enum mwl_bus bus;
@@ -448,7 +449,6 @@ struct mwl_vif {
 	/* Indicate if this is station mode */
 	struct beacon_info beacon_info;
 	bool set_beacon;
-	int basic_rate_idx;
 	u8 broadcast_ssid;
 	/* Software (driver-side) beacon TX - see mwl_beacon_timer(). */
 	struct ieee80211_hw *hw;
