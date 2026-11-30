@@ -188,6 +188,19 @@ err:
 	return -EIO;
 }
 
+/* The open-source 88W8864 firmware announces itself by its release number
+ * (7.2.240.x); each feature the driver relies on came with a given patch
+ * level of it.
+ */
+static bool mwl_open_fw_at_least(struct mwl_priv *priv, u32 patch)
+{
+	u32 rel = priv->hw_data.fw_release_num;
+
+	return priv->chip_type == MWL8864 &&
+	       (rel & MWL_OPEN_FW_MASK) == MWL_OPEN_FW_RELEASE &&
+	       (rel & ~MWL_OPEN_FW_MASK) >= patch;
+}
+
 static int mwl_init_firmware(struct mwl_priv *priv, const char *fw_name,
 			     const char *cal_name, const char *txpwrlmt_name)
 {
@@ -882,6 +895,21 @@ static int mwl_wl_init(struct mwl_priv *priv)
 		goto err_thermal_register;
 	}
 
+	/* The open-source firmware of the 88W8864
+	 * (github.com/jbsky/88w8864-open) announces itself by its release
+	 * number, and from MWL_OPEN_FW_MIN on it has everything the driver
+	 * relies on.  Marvell's is driven as it always was: it builds the
+	 * beacons itself, and has no mesh.
+	 */
+	priv->open_fw = mwl_open_fw_at_least(priv, MWL_OPEN_FW_MIN);
+	if (!priv->open_fw && mwl_open_fw_at_least(priv, 0)) {
+		wiphy_err(hw->wiphy,
+			  "open-source firmware 7.2.240.%u is too old, 7.2.240.%u or later is needed\n",
+			  priv->hw_data.fw_release_num & ~MWL_OPEN_FW_MASK,
+			  MWL_OPEN_FW_MIN);
+		rc = -ENODEV;
+		goto err_open_fw;
+	}
 	SET_IEEE80211_PERM_ADDR(hw, priv->hw_data.mac_addr);
 
 	if (priv->chip_type == MWL8964) {
@@ -1003,6 +1031,7 @@ err_register_hw:
 	hw->wiphy->addresses = NULL;
 	hw->wiphy->n_addresses = 0;
 err_addresses:
+err_open_fw:
 	mwl_thermal_unregister(priv);
 err_thermal_register:
 	mwl_hif_deinit(hw);

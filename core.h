@@ -175,6 +175,17 @@ struct mwl_tx_pwr_tbl {
 	bool cdd;
 };
 
+/* release number reported by the open-source 88W8864 firmware (7.2.240.x) */
+#define MWL_OPEN_FW_RELEASE	0x0702f000
+#define MWL_OPEN_FW_MASK	0xfffff000
+/* First open firmware release with everything the driver relies on: the
+ * per-frame TX status report (7.2.240.2), 802.11s mesh with 4-address data
+ * (.5), the RX decryption flag in the descriptor (.8), a key slot per mesh
+ * peer group key (.10), the CCMP header of decrypted frames for the replay
+ * check by mac80211 (.12) and the station rate block update 0x11F0 for iw
+ * set bitrates (.14).  The client power save and the beacons go to mac80211.
+ */
+#define MWL_OPEN_FW_MIN		14
 struct mwl_hw_data {
 	u32 fw_release_num;          /* MajNbr:MinNbr:SubMin:PatchLevel */
 	u8 hw_version;               /* plain number indicating version */
@@ -291,6 +302,7 @@ struct mwl_priv {
 		struct list_head vif_list;   /* List of interfaces.         */
 	} ____cacheline_aligned_in_smp;
 
+	bool open_fw;                /* 88W8864 on the open firmware (MWL_OPEN_FW_MIN+) */
 	struct {
 		spinlock_t sta_lock;         /* for private sta info        */
 		struct list_head sta_list;   /* List of stations            */
