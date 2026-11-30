@@ -432,6 +432,43 @@ static void mwl_beacon_stop(struct mwl_vif *mwl_vif)
 	skb_queue_purge(&mwl_vif->bcq);
 }
 
+/* The firmware sends every management and group frame of the radio at one
+ * rate (SET_FIXED_RATE management / multicast entries), our software beacons
+ * included.  Use the lowest rate that is basic in every AP / mesh BSS of the
+ * radio, so that each BSS's stations can receive it; the lowest rate when
+ * there is none.  force: send it even if unchanged (after a channel set).
+ */
+static void mwl_mgmt_rate_update(struct ieee80211_hw *hw, bool force)
+{
+	struct mwl_priv *priv = hw->priv;
+	struct ieee80211_channel *chan = hw->conf.chandef.chan;
+	struct mwl_vif *mwl_vif;
+	struct ieee80211_vif *vif;
+	u32 basic = ~0u;
+	int idx, rate;
+
+	if (!chan)
+		return;
+	spin_lock_bh(&priv->vif_lock);
+	list_for_each_entry(mwl_vif, &priv->vif_list, list) {
+		vif = container_of((void *)mwl_vif, struct ieee80211_vif,
+				   drv_priv);
+		if ((vif->type == NL80211_IFTYPE_AP ||
+		     vif->type == NL80211_IFTYPE_MESH_POINT) &&
+		    vif->bss_conf.basic_rates)
+			basic &= vif->bss_conf.basic_rates;
+	}
+	spin_unlock_bh(&priv->vif_lock);
+	idx = ffs(basic);
+	idx = idx ? idx - 1 : 0;
+	rate = chan->band == NL80211_BAND_2GHZ ? mwl_rates_24[idx].hw_value :
+						 mwl_rates_50[idx].hw_value;
+	if (!force && rate == priv->mgmt_rate)
+		return;
+	if (!mwl_fwcmd_use_fixed_rate(hw, rate, rate))
+		priv->mgmt_rate = rate;
+}
+
 static int mwl_mac80211_add_interface(struct ieee80211_hw *hw,
 				      struct ieee80211_vif *vif)
 {
@@ -478,7 +515,6 @@ static int mwl_mac80211_add_interface(struct ieee80211_hw *hw,
 	mwl_vif->is_hw_crypto_enabled = false;
 	mwl_vif->beacon_info.valid = false;
 	mwl_vif->set_beacon = false;
-	mwl_vif->basic_rate_idx = 0;
 	mwl_vif->broadcast_ssid = 0xFF;
 	mwl_vif->hw = hw;
 	mwl_vif->beacon_enabled = false;
@@ -598,6 +634,7 @@ static void mwl_mac80211_remove_interface(struct ieee80211_hw *hw,
 	}
 
 	mwl_mac80211_remove_vif(priv, vif);
+	mwl_mgmt_rate_update(hw, false);
 }
 
 static int mwl_mac80211_config(struct ieee80211_hw *hw, int radio_idx,
@@ -619,18 +656,14 @@ static int mwl_mac80211_config(struct ieee80211_hw *hw, int radio_idx,
 		goto out;
 
 	if (changed & IEEE80211_CONF_CHANGE_CHANNEL) {
-		int rate = 0;
-
 		if (conf->chandef.chan->band == NL80211_BAND_2GHZ) {
 			mwl_fwcmd_set_apmode(hw, AP_MODE_2_4GHZ_11AC_MIXED);
 			mwl_fwcmd_set_linkadapt_cs_mode(hw,
 							LINK_CS_STATE_CONSERV);
-			rate = mwl_rates_24[0].hw_value;
 		} else if (conf->chandef.chan->band == NL80211_BAND_5GHZ) {
 			mwl_fwcmd_set_apmode(hw, AP_MODE_11AC);
 			mwl_fwcmd_set_linkadapt_cs_mode(hw,
 							LINK_CS_STATE_AUTO);
-			rate = mwl_rates_50[0].hw_value;
 
 			if (conf->radar_enabled)
 				mwl_fwcmd_set_radar_detect(hw, MONITOR_START);
@@ -642,15 +675,13 @@ static int mwl_mac80211_config(struct ieee80211_hw *hw, int radio_idx,
 		rc = mwl_fwcmd_set_rf_channel(hw, conf);
 		if (rc)
 			goto out;
-		rc = mwl_fwcmd_use_fixed_rate(hw, rate, rate);
-		if (rc)
-			goto out;
 		/* the AP_BEACON registration of a BSS must follow the channel
 		 * set: send it again on the next beacon change */
 		spin_lock_bh(&priv->vif_lock);
 		list_for_each_entry(mwl_vif, &priv->vif_list, list)
 			mwl_vif->set_beacon = false;
 		spin_unlock_bh(&priv->vif_lock);
+		mwl_mgmt_rate_update(hw, true);
 		rc = mwl_fwcmd_max_tx_power(hw, conf, 0);
 		if (rc)
 			goto out;
@@ -731,27 +762,8 @@ static void mwl_mac80211_bss_info_changed_ap(struct ieee80211_hw *hw,
 		}
 	}
 
-	if (changed & BSS_CHANGED_BASIC_RATES) {
-		int idx;
-		int rate;
-
-		/* Use lowest supported basic rate for multicasts
-		 * and management frames (such as probe responses --
-		 * beacons will always go out at 1 Mb/s).
-		 */
-		idx = ffs(vif->bss_conf.basic_rates);
-		if (idx)
-			idx--;
-		if (mwl_vif->basic_rate_idx != idx) {
-			if (hw->conf.chandef.chan->band == NL80211_BAND_2GHZ)
-				rate = mwl_rates_24[idx].hw_value;
-			else
-				rate = mwl_rates_50[idx].hw_value;
-
-			mwl_fwcmd_use_fixed_rate(hw, rate, rate);
-			mwl_vif->basic_rate_idx = idx;
-		}
-	}
+	if (changed & BSS_CHANGED_BASIC_RATES)
+		mwl_mgmt_rate_update(hw, false);
 
 	if (changed & (BSS_CHANGED_BEACON_INT | BSS_CHANGED_BEACON)) {
 		struct sk_buff *skb;
