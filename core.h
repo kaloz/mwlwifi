@@ -544,13 +544,13 @@ struct ieee80211_hw *mwl_alloc_hw(int bus_type,
 				  const struct mwl_hif_ops *ops,
 				  size_t hif_data_len);
 
-void mwl_free_hw(struct ieee80211_hw *hw);
+void mwl_free_hw(struct mwl_priv *priv);
 
 void mwl_update_stream_caps(struct mwl_priv *priv);
 
-int mwl_init_hw(struct ieee80211_hw *hw, const char *fw_name);
+int mwl_init_hw(struct mwl_priv *priv, const char *fw_name);
 
-void mwl_deinit_hw(struct ieee80211_hw *hw);
+void mwl_deinit_hw(struct mwl_priv *priv);
 
 /* Defined in mac80211.c. */
 extern const struct ieee80211_ops mwl_mac80211_ops;

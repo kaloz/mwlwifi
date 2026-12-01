@@ -61,45 +61,27 @@ static int pcie_tx_ring_alloc_ndp(struct mwl_priv *priv)
 {
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 	struct pcie_desc_data_ndp *desc = &pcie_priv->desc_data_ndp;
-	void *mem;
 
-	mem = dmam_alloc_coherent(priv->dev,
-				  MAX_NUM_TX_RING_BYTES,
-				  &desc->pphys_tx_ring,
-				  GFP_KERNEL);
-	if (!mem)
-		goto err_no_mem;
-	desc->ptx_ring = mem;
-
-	mem = dmam_alloc_coherent(priv->dev,
-				  MAX_NUM_TX_RING_DONE_BYTES,
-				  &desc->pphys_tx_ring_done,
-				  GFP_KERNEL);
-	if (!mem)
-		goto err_no_mem;
-	desc->ptx_ring_done = mem;
-
-	mem = dmam_alloc_coherent(priv->dev,
-				  DEFAULT_ACNT_RING_SIZE,
-				  &desc->pphys_acnt_ring,
-				  GFP_KERNEL);
-	if (!mem)
-		goto err_no_mem;
-	desc->pacnt_ring = mem;
-
+	/* All device-managed: nothing to undo on failure. */
+	desc->ptx_ring = dmam_alloc_coherent(priv->dev, MAX_NUM_TX_RING_BYTES,
+					     &desc->pphys_tx_ring, GFP_KERNEL);
+	desc->ptx_ring_done = dmam_alloc_coherent(priv->dev,
+						  MAX_NUM_TX_RING_DONE_BYTES,
+						  &desc->pphys_tx_ring_done,
+						  GFP_KERNEL);
+	desc->pacnt_ring = dmam_alloc_coherent(priv->dev, DEFAULT_ACNT_RING_SIZE,
+					       &desc->pphys_acnt_ring,
+					       GFP_KERNEL);
 	desc->pacnt_buf = devm_kzalloc(priv->dev, DEFAULT_ACNT_RING_SIZE,
 				       GFP_KERNEL);
-	if (!desc->pacnt_buf)
-		goto err_no_mem;
+	if (!desc->ptx_ring || !desc->ptx_ring_done || !desc->pacnt_ring ||
+	    !desc->pacnt_buf) {
+		wiphy_err(priv->hw->wiphy, "cannot alloc TX ring\n");
+		return -ENOMEM;
+	}
 	desc->acnt_ring_size = DEFAULT_ACNT_RING_SIZE;
 
 	return 0;
-
-err_no_mem:
-
-	wiphy_err(priv->hw->wiphy, "cannot alloc TX ring\n");
-
-	return -ENOMEM;
 }
 
 static int pcie_tx_ring_init_ndp(struct mwl_priv *priv)
@@ -123,10 +105,9 @@ static int pcie_tx_ring_init_ndp(struct mwl_priv *priv)
 /* Unmap a TX buffer that the firmware has returned, or that it will never
  * return, and hand the skb back to mac80211.
  */
-static void pcie_tx_return_skb_ndp(struct ieee80211_hw *hw, u32 index,
+static void pcie_tx_return_skb_ndp(struct mwl_priv *priv, u32 index,
 				   bool dropped)
 {
-	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 	struct pcie_desc_data_ndp *desc = &pcie_priv->desc_data_ndp;
 	struct sk_buff *skb = desc->tx_vbuflist[index];
@@ -172,12 +153,12 @@ static void pcie_tx_return_skb_ndp(struct ieee80211_hw *hw, u32 index,
 	}
 
 	if (dropped) {
-		ieee80211_free_txskb(hw, skb);
+		ieee80211_free_txskb(priv->hw, skb);
 		return;
 	}
 
 	pcie_tx_prepare_info(priv, 0, tx_info);
-	ieee80211_tx_status_skb(hw, skb);
+	ieee80211_tx_status_skb(priv->hw, skb);
 }
 
 static void pcie_tx_ring_cleanup_ndp(struct mwl_priv *priv)
@@ -194,7 +175,7 @@ static void pcie_tx_ring_cleanup_ndp(struct mwl_priv *priv)
 	 */
 	for (i = 0; i < MAX_TX_RING_SEND_SIZE; i++)
 		if (desc->tx_vbuflist[i])
-			pcie_tx_return_skb_ndp(priv->hw, i, true);
+			pcie_tx_return_skb_ndp(priv, i, true);
 	desc->tx_sent_tail = 0;
 	desc->tx_sent_head = 0;
 	desc->tx_done_tail = 0;
@@ -610,7 +591,7 @@ void pcie_tx_done_ndp(struct ieee80211_hw *hw)
 			wiphy_err_ratelimited(hw->wiphy,
 					      "buffer is NULL for tx done ring\n");
 		} else {
-			pcie_tx_return_skb_ndp(hw, index, false);
+			pcie_tx_return_skb_ndp(priv, index, false);
 		}
 		if (desc->tx_desc_busy_cnt)
 			desc->tx_desc_busy_cnt--;

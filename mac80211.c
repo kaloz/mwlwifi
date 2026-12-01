@@ -307,6 +307,7 @@ static int mwl_mac80211_config(struct ieee80211_hw *hw, int radio_idx,
 {
 	struct mwl_priv *priv = hw->priv;
 	struct ieee80211_conf *conf = &hw->conf;
+	int rate = 0;
 	int rc;
 
 	wiphy_debug(hw->wiphy, "change: 0x%x\n", changed);
@@ -322,48 +323,37 @@ static int mwl_mac80211_config(struct ieee80211_hw *hw, int radio_idx,
 	else
 		rc = mwl_fwcmd_radio_enable(hw);
 
-	if (rc)
-		goto out;
+	if (rc || !(changed & IEEE80211_CONF_CHANGE_CHANNEL))
+		return rc;
 
-	if (changed & IEEE80211_CONF_CHANGE_CHANNEL) {
-		int rate = 0;
+	if (conf->chandef.chan->band == NL80211_BAND_2GHZ) {
+		mwl_fwcmd_set_apmode(hw, AP_MODE_2_4GHZ_11AC_MIXED);
+		mwl_fwcmd_set_linkadapt_cs_mode(hw, LINK_CS_STATE_CONSERV);
+		rate = mwl_rates_24[0].hw_value;
+	} else if (conf->chandef.chan->band == NL80211_BAND_5GHZ) {
+		mwl_fwcmd_set_apmode(hw, AP_MODE_11AC);
+		mwl_fwcmd_set_linkadapt_cs_mode(hw, LINK_CS_STATE_AUTO);
+		rate = mwl_rates_50[0].hw_value;
 
-		if (conf->chandef.chan->band == NL80211_BAND_2GHZ) {
-			mwl_fwcmd_set_apmode(hw, AP_MODE_2_4GHZ_11AC_MIXED);
-			mwl_fwcmd_set_linkadapt_cs_mode(hw,
-							LINK_CS_STATE_CONSERV);
-			rate = mwl_rates_24[0].hw_value;
-		} else if (conf->chandef.chan->band == NL80211_BAND_5GHZ) {
-			mwl_fwcmd_set_apmode(hw, AP_MODE_11AC);
-			mwl_fwcmd_set_linkadapt_cs_mode(hw,
-							LINK_CS_STATE_AUTO);
-			rate = mwl_rates_50[0].hw_value;
-
-			if (conf->radar_enabled)
-				mwl_fwcmd_set_radar_detect(hw, MONITOR_START);
-			else
-				mwl_fwcmd_set_radar_detect(hw,
-							   STOP_DETECT_RADAR);
-		}
-
-		rc = mwl_fwcmd_set_rf_channel(hw, conf);
-		if (rc)
-			goto out;
-		rc = mwl_fwcmd_use_fixed_rate(hw, rate, rate);
-		if (rc)
-			goto out;
-		rc = mwl_fwcmd_max_tx_power(hw, conf, 0);
-		if (rc)
-			goto out;
-		rc = mwl_fwcmd_tx_power(hw, conf, 0);
-		if (rc)
-			goto out;
-		rc = mwl_fwcmd_set_cdd(hw);
+		if (conf->radar_enabled)
+			mwl_fwcmd_set_radar_detect(hw, MONITOR_START);
+		else
+			mwl_fwcmd_set_radar_detect(hw, STOP_DETECT_RADAR);
 	}
 
-out:
-
-	return rc;
+	rc = mwl_fwcmd_set_rf_channel(hw, conf);
+	if (rc)
+		return rc;
+	rc = mwl_fwcmd_use_fixed_rate(hw, rate, rate);
+	if (rc)
+		return rc;
+	rc = mwl_fwcmd_max_tx_power(hw, conf, 0);
+	if (rc)
+		return rc;
+	rc = mwl_fwcmd_tx_power(hw, conf, 0);
+	if (rc)
+		return rc;
+	return mwl_fwcmd_set_cdd(hw);
 }
 
 static void mwl_mac80211_bss_info_changed_sta(struct ieee80211_hw *hw,
@@ -650,10 +640,10 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 		rc = mwl_fwcmd_update_encryption_enable(hw, vif, addr,
 							encr_type);
 		if (rc)
-			goto out;
+			return rc;
 		rc = mwl_fwcmd_encryption_set_key(hw, vif, addr, key);
 		if (rc)
-			goto out;
+			return rc;
 
 		mwl_vif->is_hw_crypto_enabled = true;
 		if (sta) {
@@ -674,11 +664,7 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 			sta_info = mwl_dev_get_sta(sta);
 			sta_info->is_key_set = false;
 		}
-		if (rc)
-			goto out;
 	}
-
-out:
 
 	return rc;
 }

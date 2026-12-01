@@ -38,21 +38,16 @@ static int pcie_rx_ring_alloc_ndp(struct mwl_priv *priv)
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 	struct pcie_desc_data_ndp *desc = &pcie_priv->desc_data_ndp;
 
-	desc->prx_ring =
-		dmam_alloc_coherent(priv->dev,
-				   MAX_NUM_RX_RING_BYTES,
-				   &desc->pphys_rx_ring,
-				   GFP_KERNEL);
-	if (!desc->prx_ring)
-		goto err_no_mem;
-
-	desc->prx_ring_done =
-		dmam_alloc_coherent(priv->dev,
-				   MAX_NUM_RX_RING_DONE_BYTES,
-				   &desc->pphys_rx_ring_done,
-				   GFP_KERNEL);
-	if (!desc->prx_ring_done)
-		goto err_no_mem;
+	desc->prx_ring = dmam_alloc_coherent(priv->dev, MAX_NUM_RX_RING_BYTES,
+					     &desc->pphys_rx_ring, GFP_KERNEL);
+	desc->prx_ring_done = dmam_alloc_coherent(priv->dev,
+						  MAX_NUM_RX_RING_DONE_BYTES,
+						  &desc->pphys_rx_ring_done,
+						  GFP_KERNEL);
+	if (!desc->prx_ring || !desc->prx_ring_done) {
+		wiphy_err(priv->hw->wiphy, "cannot alloc RX ring\n");
+		return -ENOMEM;
+	}
 
 	BUILD_BUG_ON(SKB_HEAD_ALIGN(RX_HEADROOM_NDP + MAX_AGGR_SIZE) > PAGE_SIZE);
 
@@ -67,11 +62,6 @@ static int pcie_rx_ring_alloc_ndp(struct mwl_priv *priv)
 		return rc;
 	}
 	return 0;
-
-err_no_mem:
-
-	wiphy_err(priv->hw->wiphy, "cannot alloc RX ring\n");
-	return -ENOMEM;
 }
 
 static int pcie_rx_ring_init_ndp(struct mwl_priv *priv)

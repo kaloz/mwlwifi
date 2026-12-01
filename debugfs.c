@@ -1302,13 +1302,11 @@ static const struct file_operations mwl_debugfs_core_dump_fops = {
 MWLWIFI_DEBUGFS_FILE_WRITE_OPS(mcast_cts);
 MWLWIFI_DEBUGFS_FILE_WRITE_OPS(wmmedcaap);
 
-void mwl_debugfs_init(struct ieee80211_hw *hw)
+void mwl_debugfs_init(struct mwl_priv *priv)
 {
-	struct mwl_priv *priv = hw->priv;
-
 	if (!priv->debugfs_phy)
 		priv->debugfs_phy = debugfs_create_dir("mwlwifi",
-						       hw->wiphy->debugfsdir);
+						       priv->hw->wiphy->debugfsdir);
 
 	MWLWIFI_DEBUGFS_ADD_FILE(info);
 	if (priv->chip_type == MWL8964) {
@@ -1343,10 +1341,8 @@ void mwl_debugfs_init(struct ieee80211_hw *hw)
 	MWLWIFI_DEBUGFS_ADD_FILE(wmmedcaap);
 }
 
-void mwl_debugfs_remove(struct ieee80211_hw *hw)
+void mwl_debugfs_remove(struct mwl_priv *priv)
 {
-	struct mwl_priv *priv = hw->priv;
-
 	debugfs_remove(priv->debugfs_phy);
 	priv->debugfs_phy = NULL;
 }

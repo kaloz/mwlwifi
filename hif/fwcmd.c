@@ -1745,6 +1745,40 @@ int mwl_fwcmd_bss_start(struct ieee80211_hw *hw,
 	return 0;
 }
 
+/* Push the parsed beacon contents to the firmware. */
+static int mwl_fwcmd_apply_beacon(struct ieee80211_hw *hw,
+				  struct ieee80211_vif *vif)
+{
+	struct mwl_priv *priv = hw->priv;
+	struct mwl_vif *mwl_vif = mwl_dev_get_vif(vif);
+	struct beacon_info *b_inf = &mwl_vif->beacon_info;
+
+	if (mwl_fwcmd_set_ies(priv, mwl_vif))
+		return -EIO;
+
+	if (mwl_fwcmd_set_wsc_ie(hw, b_inf->ie_wsc_len, b_inf->ie_wsc_ptr))
+		return -EIO;
+	mwl_vif->wsc_ie_len = min_t(size_t, b_inf->ie_wsc_len,
+				    sizeof(mwl_vif->wsc_ie));
+	memcpy(mwl_vif->wsc_ie, b_inf->ie_wsc_ptr, mwl_vif->wsc_ie_len);
+
+	if (mwl_fwcmd_set_ap_beacon(priv, mwl_vif, &vif->bss_conf))
+		return -EIO;
+
+	if (mwl_fwcmd_set_spectrum_mgmt(priv, !!(b_inf->cap_info &
+					WLAN_CAPABILITY_SPECTRUM_MGMT)))
+		return -EIO;
+
+	if (b_inf->power_constraint &&
+	    mwl_fwcmd_set_power_constraint(priv, b_inf->power_constraint))
+		return -EIO;
+
+	if (mwl_fwcmd_set_country_code(priv, mwl_vif, &vif->bss_conf))
+		return -EIO;
+
+	return 0;
+}
+
 int mwl_fwcmd_set_beacon(struct ieee80211_hw *hw,
 			 struct ieee80211_vif *vif, u8 *beacon, int len)
 {
@@ -1771,46 +1805,10 @@ int mwl_fwcmd_set_beacon(struct ieee80211_hw *hw,
 	}
 	kfree(old);
 
-	if (!b_inf->valid)
-		goto err;
-
-	if (mwl_fwcmd_set_ies(priv, mwl_vif))
-		goto err;
-
-	if (mwl_fwcmd_set_wsc_ie(hw, b_inf->ie_wsc_len, b_inf->ie_wsc_ptr))
-		goto err;
-	mwl_vif->wsc_ie_len = min_t(size_t, b_inf->ie_wsc_len,
-				    sizeof(mwl_vif->wsc_ie));
-	memcpy(mwl_vif->wsc_ie, b_inf->ie_wsc_ptr, mwl_vif->wsc_ie_len);
-
-	if (mwl_fwcmd_set_ap_beacon(priv, mwl_vif, &vif->bss_conf))
-		goto err;
-
-	if (b_inf->cap_info & WLAN_CAPABILITY_SPECTRUM_MGMT)
-		rc = mwl_fwcmd_set_spectrum_mgmt(priv, true);
-	else
-		rc = mwl_fwcmd_set_spectrum_mgmt(priv, false);
-	if (rc)
-		goto err;
-
-	if (b_inf->power_constraint)
-		rc = mwl_fwcmd_set_power_constraint(priv,
-						    b_inf->power_constraint);
-	if (rc)
-		goto err;
-
-	if (mwl_fwcmd_set_country_code(priv, mwl_vif, &vif->bss_conf))
-		goto err;
-
+	rc = b_inf->valid ? mwl_fwcmd_apply_beacon(hw, vif) : -EIO;
 	b_inf->valid = false;
 
-	return 0;
-
-err:
-
-	b_inf->valid = false;
-
-	return -EIO;
+	return rc;
 }
 
 /* The firmware picks the channel width toward a peer from its HT capability.
