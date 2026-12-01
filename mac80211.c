@@ -359,42 +359,33 @@ static int mwl_mac80211_config(struct ieee80211_hw *hw, int radio_idx,
 	else
 		rc = mwl_fwcmd_radio_enable(hw);
 
-	if (rc)
-		goto out;
+	if (rc || !(changed & IEEE80211_CONF_CHANGE_CHANNEL))
+		return rc;
 
-	if (changed & IEEE80211_CONF_CHANGE_CHANNEL) {
-		if (conf->chandef.chan->band == NL80211_BAND_2GHZ) {
-			mwl_fwcmd_set_apmode(hw, AP_MODE_2_4GHZ_11AC_MIXED);
-			mwl_fwcmd_set_linkadapt_cs_mode(hw,
-							LINK_CS_STATE_CONSERV);
-		} else if (conf->chandef.chan->band == NL80211_BAND_5GHZ) {
-			mwl_fwcmd_set_apmode(hw, AP_MODE_11AC);
-			mwl_fwcmd_set_linkadapt_cs_mode(hw,
-							LINK_CS_STATE_AUTO);
+	if (conf->chandef.chan->band == NL80211_BAND_2GHZ) {
+		mwl_fwcmd_set_apmode(hw, AP_MODE_2_4GHZ_11AC_MIXED);
+		mwl_fwcmd_set_linkadapt_cs_mode(hw, LINK_CS_STATE_CONSERV);
+	} else if (conf->chandef.chan->band == NL80211_BAND_5GHZ) {
+		mwl_fwcmd_set_apmode(hw, AP_MODE_11AC);
+		mwl_fwcmd_set_linkadapt_cs_mode(hw, LINK_CS_STATE_AUTO);
 
-			if (conf->radar_enabled)
-				mwl_fwcmd_set_radar_detect(hw, MONITOR_START);
-			else
-				mwl_fwcmd_set_radar_detect(hw,
-							   STOP_DETECT_RADAR);
-		}
-
-		rc = mwl_fwcmd_set_rf_channel(hw, conf);
-		if (rc)
-			goto out;
-		mwl_mgmt_rate_update(hw, true);
-		rc = mwl_fwcmd_max_tx_power(hw, conf, 0);
-		if (rc)
-			goto out;
-		rc = mwl_fwcmd_tx_power(hw, conf, 0);
-		if (rc)
-			goto out;
-		rc = mwl_fwcmd_set_cdd(hw);
+		if (conf->radar_enabled)
+			mwl_fwcmd_set_radar_detect(hw, MONITOR_START);
+		else
+			mwl_fwcmd_set_radar_detect(hw, STOP_DETECT_RADAR);
 	}
 
-out:
-
-	return rc;
+	rc = mwl_fwcmd_set_rf_channel(hw, conf);
+	if (rc)
+		return rc;
+	mwl_mgmt_rate_update(hw, true);
+	rc = mwl_fwcmd_max_tx_power(hw, conf, 0);
+	if (rc)
+		return rc;
+	rc = mwl_fwcmd_tx_power(hw, conf, 0);
+	if (rc)
+		return rc;
+	return mwl_fwcmd_set_cdd(hw);
 }
 
 static void mwl_mac80211_bss_info_changed_sta(struct ieee80211_hw *hw,
@@ -742,7 +733,7 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 		if (sta && kept && *kept && vif->type == NL80211_IFTYPE_AP) {
 			rc = mwl_mac80211_renew_sta(hw, vif, sta);
 			if (rc)
-				goto out;
+				return rc;
 		}
 
 		/* This command also puts the packet number back to 0. While the
@@ -754,11 +745,11 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 			rc = mwl_fwcmd_update_encryption_enable(hw, vif, addr,
 								encr_type);
 			if (rc)
-				goto out;
+				return rc;
 		}
 		rc = mwl_fwcmd_encryption_set_key(hw, vif, addr, key);
 		if (rc)
-			goto out;
+			return rc;
 
 		if (kept)
 			*kept = encr_type;
@@ -778,7 +769,7 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 		 */
 		if (group_key) {
 			if (mwl_vif->group_key != key)
-				goto out;
+				return 0;
 			mwl_vif->group_key = NULL;
 		}
 
@@ -796,11 +787,7 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 			sta_info = mwl_dev_get_sta(sta);
 			sta_info->is_key_set = false;
 		}
-		if (rc)
-			goto out;
 	}
-
-out:
 
 	return rc;
 }

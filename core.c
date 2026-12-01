@@ -295,36 +295,23 @@ static void mwl_dump_pwr_tbl(struct mwl_priv *priv, struct fwnode_handle *fw,
 	}
 }
 
-/* Replace the power table with the device tree one for the new region.
- * Only complete entries that fit in the table are loaded.
- */
-static void mwl_load_pwr_tbl(struct mwl_priv *priv, const char *alpha2)
+static void mwl_parse_pwr_tbl(struct mwl_priv *priv, struct fwnode_handle *fw)
 {
-	struct fwnode_handle *fw;
+	u32 *cells __free(kfree) = NULL;
 	const u32 *val;
-	u32 *cells;
 	int count, entries, i, j;
-
-	if (!priv->pwr_node)
-		return;
-
-	fw = mwl_find_pwr_node(priv, alpha2);
-	if (!fw)
-		return;
 
 	count = fwnode_property_count_u32(fw, "table");
 	entries = min_t(int, count / MWL_PWR_TBL_ENTRY_CELLS,
 			SYSADPT_MAX_NUM_CHANNELS);
 	if (entries <= 0)
-		goto out;
+		return;
 
 	count = entries * MWL_PWR_TBL_ENTRY_CELLS;
 	cells = kmalloc_array(count, sizeof(*cells), GFP_KERNEL);
-	if (!cells)
-		goto out;
-
-	if (fwnode_property_read_u32_array(fw, "table", cells, count))
-		goto free;
+	if (!cells ||
+	    fwnode_property_read_u32_array(fw, "table", cells, count))
+		return;
 
 	memset(priv->tx_pwr_tbl, 0, sizeof(priv->tx_pwr_tbl));
 
@@ -341,9 +328,23 @@ static void mwl_load_pwr_tbl(struct mwl_priv *priv, const char *alpha2)
 	}
 
 	mwl_dump_pwr_tbl(priv, fw, entries);
-free:
-	kfree(cells);
-out:
+}
+
+/* Replace the power table with the device tree one for the new region.
+ * Only complete entries that fit in the table are loaded.
+ */
+static void mwl_load_pwr_tbl(struct mwl_priv *priv, const char *alpha2)
+{
+	struct fwnode_handle *fw;
+
+	if (!priv->pwr_node)
+		return;
+
+	fw = mwl_find_pwr_node(priv, alpha2);
+	if (!fw)
+		return;
+
+	mwl_parse_pwr_tbl(priv, fw);
 	fwnode_handle_put(fw);
 }
 
@@ -1079,9 +1080,24 @@ struct ieee80211_hw *mwl_alloc_hw(int bus_type,
 				  const struct mwl_hif_ops *ops,
 				  size_t hif_data_len)
 {
+	struct mwl_ampdu_stream *ampdu;
+	struct mwl_stnid *stnid;
 	struct ieee80211_hw *hw;
 	struct mwl_priv *priv;
+	int stnid_num;
 	int priv_size;
+
+	ampdu = devm_kzalloc_objs(dev, *ampdu, ops->ampdu_num);
+	if (!ampdu)
+		return NULL;
+
+	if (chip_type == MWL8964)
+		stnid_num = SYSADPT_MAX_STA_SC4;
+	else
+		stnid_num = SYSADPT_MAX_STA;
+	stnid = devm_kzalloc_objs(dev, *stnid, stnid_num);
+	if (!stnid)
+		return NULL;
 
 	priv_size = struct_size(priv, hif_data, hif_data_len);
 
@@ -1106,22 +1122,10 @@ struct ieee80211_hw *mwl_alloc_hw(int bus_type,
 	priv->hif.priv = priv->hif_data;
 	priv->debug_ampdu = false;
 	priv->rx_decrypt = false;
-	priv->ampdu_num = mwl_hif_get_ampdu_num(hw);
-	priv->ampdu = devm_kzalloc_objs(dev, *priv->ampdu, priv->ampdu_num);
-	if (!priv->ampdu) {
-		ieee80211_free_hw(hw);
-		return NULL;
-	}
-
-	if (chip_type == MWL8964)
-		priv->stnid_num = SYSADPT_MAX_STA_SC4;
-	else
-		priv->stnid_num = SYSADPT_MAX_STA;
-	priv->stnid = devm_kzalloc_objs(dev, *priv->stnid, priv->stnid_num);
-	if (!priv->stnid) {
-		ieee80211_free_hw(hw);
-		return NULL;
-	}
+	priv->ampdu_num = ops->ampdu_num;
+	priv->ampdu = ampdu;
+	priv->stnid = stnid;
+	priv->stnid_num = stnid_num;
 	priv->available_stnid = 0;
 
 	SET_IEEE80211_DEV(hw, dev);
@@ -1129,20 +1133,17 @@ struct ieee80211_hw *mwl_alloc_hw(int bus_type,
 	return hw;
 }
 
-void mwl_free_hw(struct ieee80211_hw *hw)
+void mwl_free_hw(struct mwl_priv *priv)
 {
-	struct mwl_priv *priv = hw->priv;
-
 	fwnode_handle_put(priv->pwr_node);
 
-	ieee80211_free_hw(hw);
+	ieee80211_free_hw(priv->hw);
 }
 
-int mwl_init_hw(struct ieee80211_hw *hw, const char *fw_name)
+int mwl_init_hw(struct mwl_priv *priv, const char *fw_name)
 {
-	struct mwl_priv *priv = hw->priv;
-	int rc;
 	int tx_num = 4, rx_num = 4;
+	int rc;
 
 	/* Read mac-address / local-mac-address / nvmem cell before firmware
 	 * download so an unready nvmem provider defers probe early.
@@ -1153,7 +1154,7 @@ int mwl_init_hw(struct ieee80211_hw *hw, const char *fw_name)
 		if (rc == -EPROBE_DEFER)
 			return rc;
 		if (rc && rc != -ENOENT && rc != -ENODEV && rc != -EOPNOTSUPP)
-			wiphy_warn(hw->wiphy,
+			wiphy_warn(priv->hw->wiphy,
 				   "failed to read MAC address from DT: %d\n",
 				   rc);
 	}
@@ -1190,14 +1191,13 @@ int mwl_init_hw(struct ieee80211_hw *hw, const char *fw_name)
 	wiphy_info(priv->hw->wiphy, "%d TX antennas, %d RX antennas\n",
 		   tx_num, rx_num);
 
-	mwl_debugfs_init(hw);
+	mwl_debugfs_init(priv);
 
 	return 0;
 }
 
-void mwl_deinit_hw(struct ieee80211_hw *hw)
+void mwl_deinit_hw(struct mwl_priv *priv)
 {
-	mwl_debugfs_remove(hw);
-
-	mwl_wl_deinit(hw->priv);
+	mwl_debugfs_remove(priv);
+	mwl_wl_deinit(priv);
 }

@@ -38,13 +38,6 @@ static inline unsigned int mwl_hif_get_tx_head_room(struct ieee80211_hw *hw)
 	return priv->hif.ops->tx_head_room;
 }
 
-static inline unsigned int mwl_hif_get_ampdu_num(struct ieee80211_hw *hw)
-{
-	struct mwl_priv *priv = hw->priv;
-
-	return priv->hif.ops->ampdu_num;
-}
-
 static inline void mwl_hif_reset(struct ieee80211_hw *hw)
 {
 	struct mwl_priv *priv = hw->priv;
