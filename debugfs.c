@@ -681,6 +681,24 @@ static ssize_t mwl_debugfs_dump_hostcmd_write(struct file *file,
 	return count;
 }
 
+static int mwl_debugfs_hostcmd_stats_show(struct seq_file *s, void *data)
+{
+	struct mwl_priv *priv = s->private;
+	int i;
+
+	guard(mutex)(&priv->fwcmd_mutex);
+	for (i = 0; i < MWL_HC_STATS_MAX && priv->hc_stats[i].code; i++) {
+		struct mwl_hc_stat *st = &priv->hc_stats[i];
+
+		seq_printf(s, "0x%04x %s sent %u ok %u err %u last 0x%04x timeout %u busy %u\n",
+			   st->code, mwl_fwcmd_get_cmd_string(st->code),
+			   st->sent, st->ok, st->err, st->last_err,
+			   st->timeout, st->busy);
+	}
+
+	return 0;
+}
+
 static int mwl_debugfs_heartbeat_show(struct seq_file *s, void *data)
 {
 	struct mwl_priv *priv = s->private;
@@ -1275,6 +1293,7 @@ DEFINE_SHOW_ATTRIBUTE(mwl_debugfs_vif);
 DEFINE_SHOW_ATTRIBUTE(mwl_debugfs_sta);
 DEFINE_SHOW_ATTRIBUTE(mwl_debugfs_stnid);
 DEFINE_SHOW_ATTRIBUTE(mwl_debugfs_device_pwrtbl);
+DEFINE_SHOW_ATTRIBUTE(mwl_debugfs_hostcmd_stats);
 DEFINE_SHOW_STORE_ATTRIBUTE(mwl_debugfs_ampdu);
 DEFINE_SHOW_STORE_ATTRIBUTE(mwl_debugfs_tx_amsdu);
 DEFINE_SHOW_STORE_ATTRIBUTE(mwl_debugfs_rx_decrypt);
@@ -1331,6 +1350,7 @@ void mwl_debugfs_init(struct mwl_priv *priv)
 	MWLWIFI_DEBUGFS_ADD_FILE(txpwrlmt);
 	MWLWIFI_DEBUGFS_ADD_FILE(tx_amsdu);
 	MWLWIFI_DEBUGFS_ADD_FILE(dump_hostcmd);
+	MWLWIFI_DEBUGFS_ADD_FILE(hostcmd_stats);
 	MWLWIFI_DEBUGFS_ADD_FILE(heartbeat);
 	MWLWIFI_DEBUGFS_ADD_FILE(thermal);
 	MWLWIFI_DEBUGFS_ADD_FILE(ratetable);
