@@ -692,14 +692,35 @@ static void pcie_get_survey(struct ieee80211_hw *hw,
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 
+	u32 period, busy, tx;
+
+	if (priv->chip_type == MWL8964) {
+		/* The firmware reads four words from the address. Read the
+		 * three counters in one command: reading MCU_CCA_CNT by itself
+		 * also reads (and clears) MCU_TXPE_CNT and MCU_LAST_READ.
+		 */
+		u32 val[4] = {};
+
+		if (mwl_fwcmd_get_addr_value(hw, 0x8000a000 + MCU_CCA_CNT,
+					     ARRAY_SIZE(val), val, 0))
+			return;
+		busy = val[0];
+		tx = val[1];
+		period = val[2];
+	} else {
+		period = pcie_read_mac_reg(pcie_priv, MCU_LAST_READ);
+		busy = pcie_read_mac_reg(pcie_priv, MCU_CCA_CNT);
+		tx = pcie_read_mac_reg(pcie_priv, MCU_TXPE_CNT);
+	}
+
 	survey_info->filled = SURVEY_INFO_TIME |
 			      SURVEY_INFO_TIME_BUSY |
 			      SURVEY_INFO_TIME_TX |
 			      SURVEY_INFO_TIME_RX |
 			      SURVEY_INFO_NOISE_DBM;
-	survey_info->time_period += pcie_read_mac_reg(pcie_priv, MCU_LAST_READ);
-	survey_info->time_busy += pcie_read_mac_reg(pcie_priv, MCU_CCA_CNT);
-	survey_info->time_tx += pcie_read_mac_reg(pcie_priv, MCU_TXPE_CNT);
+	survey_info->time_period += period;
+	survey_info->time_busy += busy;
+	survey_info->time_tx += tx;
 	survey_info->time_rx += pcie_read_mac_reg(pcie_priv, BBU_RXRDY_CNT_REG);
 	survey_info->noise = priv->noise;
 }
