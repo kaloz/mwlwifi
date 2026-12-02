@@ -458,7 +458,6 @@ static void pcie_non_pfu_tx_done(struct mwl_priv *priv)
 			tx_desc->status =
 				cpu_to_le32(EAGLE_TXD_STATUS_IDLE);
 			tx_hndl->psk_buff = NULL;
-			wmb(); /*Data Memory Barrier*/
 
 			dma_data = (void *)done_skb->data;
 			wh = &dma_data->wh;

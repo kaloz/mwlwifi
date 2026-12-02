@@ -342,7 +342,7 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 	if (++tx_send_head_new >= MAX_NUM_TX_DESC)
 		tx_send_head_new = 0;
 	desc->tx_sent_head = tx_send_head_new;
-	wmb(); /*Data Memory Barrier*/
+	/* writel() orders the descriptor writes before the doorbell. */
 	writel(tx_send_head_new, pcie_priv->iobase1 + MACREG_REG_TXSENDHEAD);
 	desc->tx_desc_busy_cnt++;
 
