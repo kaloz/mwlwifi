@@ -782,22 +782,24 @@ static int mwl_mac80211_get_survey(struct ieee80211_hw *hw,
 	struct mwl_priv *priv = hw->priv;
 	struct mwl_survey_info *survey_info;
 
-	if (priv->survey_info_idx) {
-		if (idx >= priv->survey_info_idx) {
-			priv->survey_info_idx = 0;
-			return -ENOENT;
-		}
-		survey_info = &priv->survey_info[idx];
-	} else {
-		if (idx != 0)
-			return -ENOENT;
-		mwl_fwcmd_get_survey(hw, 0);
-		survey_info = &priv->cur_survey_info;
-		if (!(hw->conf.flags & IEEE80211_CONF_OFFCHANNEL))
-			survey->filled |= SURVEY_INFO_IN_USE;
-	}
+	/* cfg80211 passes an uninitialized struct; stack garbage in
+	 * filled would make it report fields that were never set.
+	 */
+	memset(survey, 0, sizeof(*survey));
 
-	survey->channel = &survey_info->channel;
+	/* Bring the channel the radio is on up to date once per dump. */
+	if (!idx)
+		mwl_fwcmd_update_survey(hw);
+
+	if (idx >= priv->survey_num)
+		return -ENOENT;
+
+	survey_info = &priv->survey_info[idx];
+	if (survey_info->channel == hw->conf.chandef.chan &&
+	    !(hw->conf.flags & IEEE80211_CONF_OFFCHANNEL))
+		survey->filled |= SURVEY_INFO_IN_USE;
+
+	survey->channel = survey_info->channel;
 	survey->filled |= survey_info->filled;
 	survey->time = survey_info->time_period;
 	survey->time_busy = survey_info->time_busy;
@@ -987,7 +989,6 @@ static void mwl_mac80211_sw_scan_start(struct ieee80211_hw *hw,
 	struct mwl_priv *priv = hw->priv;
 
 	priv->sw_scanning = true;
-	priv->survey_info_idx = 0;
 }
 
 static void mwl_mac80211_sw_scan_complete(struct ieee80211_hw *hw,

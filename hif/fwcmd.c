@@ -1618,6 +1618,8 @@ int mwl_fwcmd_set_rf_channel(struct ieee80211_hw *hw,
 
 	pcmd = (struct hostcmd_cmd_set_rf_channel *)&priv->pcmd_buf[0];
 
+	mwl_fwcmd_update_survey(hw);
+
 	mutex_lock(&priv->fwcmd_mutex);
 
 	if (priv->chip_type == MWL8997) {
@@ -1688,14 +1690,7 @@ int mwl_fwcmd_set_rf_channel(struct ieee80211_hw *hw,
 
 	mutex_unlock(&priv->fwcmd_mutex);
 
-	if (priv->sw_scanning) {
-		priv->survey_info_idx++;
-		mwl_fwcmd_get_survey(hw, priv->survey_info_idx);
-	} else {
-		mwl_fwcmd_get_survey(hw, 0);
-		memset(&priv->cur_survey_info, 0,
-		       sizeof(struct mwl_survey_info));
-	}
+	priv->survey_chan = channel;
 
 	return 0;
 }
@@ -4076,18 +4071,35 @@ int mwl_fwcmd_set_no_steer(struct ieee80211_hw *hw, u32 nosteer)
 	return 0;
 }
 
-void mwl_fwcmd_get_survey(struct ieee80211_hw *hw, int idx)
+/* Add the counters since the last read to the channel they were counted on.
+ * hw->conf already holds the next channel when the driver is told to switch,
+ * so the channel comes from priv->survey_chan, not from hw->conf.
+ */
+void mwl_fwcmd_update_survey(struct ieee80211_hw *hw)
 {
 	struct mwl_priv *priv = hw->priv;
-	struct ieee80211_conf *conf = &hw->conf;
-	struct mwl_survey_info *survey_info;
+	struct ieee80211_channel *chan = priv->survey_chan;
+	struct mwl_survey_info *survey_info, discard = {};
+	int i;
 
-	if (idx)
-		survey_info = &priv->survey_info[idx - 1];
-	else
-		survey_info = &priv->cur_survey_info;
+	if (!chan)
+		return;
 
-	memcpy(&survey_info->channel, conf->chandef.chan,
-	       sizeof(struct ieee80211_channel));
+	for (i = 0; i < priv->survey_num; i++)
+		if (priv->survey_info[i].channel == chan)
+			break;
+
+	if (i < priv->survey_num) {
+		survey_info = &priv->survey_info[i];
+	} else if (i < ARRAY_SIZE(priv->survey_info)) {
+		survey_info = &priv->survey_info[i];
+		memset(survey_info, 0, sizeof(*survey_info));
+		survey_info->channel = chan;
+		priv->survey_num++;
+	} else {
+		/* Still read the counters, so the next channel starts at 0. */
+		survey_info = &discard;
+	}
+
 	mwl_hif_get_survey(hw, survey_info);
 }
