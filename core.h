@@ -220,6 +220,19 @@ struct txpwrlmt_cfg_data {
 	u32 len; /* Actual size of data in buf[] */
 };
 
+/* host command counts, one entry per code sent (debugfs hostcmd_stats) */
+#define MWL_HC_STATS_MAX	96
+
+struct mwl_hc_stat {
+	u16 code;
+	u16 last_err;		/* last nonzero result */
+	u32 sent;
+	u32 ok;			/* completed with result 0 */
+	u32 err;		/* completed with a nonzero result */
+	u32 timeout;
+	u32 busy;		/* not sent: a command was running */
+};
+
 struct mwl_priv {
 	struct ieee80211_hw *hw;
 	struct device *dev;
@@ -269,6 +282,7 @@ struct mwl_priv {
 	dma_addr_t pphys_cmd_buf;    /* pointer to CmdBuf (physical) */
 	bool in_send_cmd;
 	bool cmd_timeout;
+	struct mwl_hc_stat hc_stats[MWL_HC_STATS_MAX];
 	bool rmmod;
 	int heartbeat;
 	unsigned long jiffies_ampdu;
