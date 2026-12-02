@@ -698,7 +698,7 @@ static int pcie_tx_prepare_ndp(struct ieee80211_hw *hw,
 			    ieee80211_is_assoc_resp(wh->frame_control))
 				tx_que_priority = MGMT_TXQNUM;
 			else {
-				if (is_multicast_ether_addr(wh->addr1) &&
+				if (mwl_vif && is_multicast_ether_addr(wh->addr1) &&
 				    (mwl_vif->macid != SYSADPT_NUM_OF_AP))
 					tx_que_priority = mwl_vif->macid *
 						SYSADPT_MAX_TID;
@@ -817,8 +817,11 @@ static int pcie_tx_prepare_ndp(struct ieee80211_hw *hw,
 			return -1;
 		}
 		skb_put_zero(skb, mic_room);
-		wh = (void *)(skb->data + offsetof(struct pcie_dma_data, wh));
 	}
+
+	/* The 802.11 header has moved if the frame was encapsulated. */
+	if (mgmtframe)
+		wh = (void *)(skb->data + offsetof(struct pcie_dma_data, wh));
 
 	index = SYSADPT_TX_WMM_QUEUES - index - 1;
 
