@@ -207,6 +207,7 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 	struct ieee80211_tx_info *tx_info;
 	struct pcie_tx_ctrl_ndp *tx_ctrl;
 	struct pcie_tx_desc_ndp *pnext_tx_desc;
+	struct pcie_dma_data *dma_data;
 	struct ieee80211_hdr *wh;
 	u32 ctrl = 0;
 	dma_addr_t dma;
@@ -258,6 +259,8 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 			((tx_skb->len & TXRING_CTRL_LEN_MASK) <<
 			TXRING_CTRL_LEN_SHIFT));
 	} else {
+		dma_data = (void *)tx_skb->data;
+
 		/* Assigning rate code; use legacy 6mbps rate. */
 		pnext_tx_desc->u.rate_code = cpu_to_le16(RATECODE_TYPE_LEGACY +
 			(0 << RATECODE_MCS_SHIFT) + RATECODE_BW_20MHZ);
@@ -265,8 +268,8 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 
 		ctrl = (((tx_ctrl->tx_que_priority & TXRING_CTRL_QID_MASK) <<
 			TXRING_CTRL_QID_SHIFT) |
-			(((tx_skb->len - sizeof(struct pcie_dma_data)) &
-			TXRING_CTRL_LEN_MASK) << TXRING_CTRL_LEN_SHIFT) |
+			((le16_to_cpu(dma_data->fwlen) & TXRING_CTRL_LEN_MASK) <<
+			TXRING_CTRL_LEN_SHIFT) |
 			(TXRING_CTRL_TAG_MGMT << TXRING_CTRL_TAG_SHIFT));
 	}
 
