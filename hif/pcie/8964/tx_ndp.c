@@ -850,12 +850,11 @@ static int pcie_tx_prepare_ndp(struct ieee80211_hw *hw,
 			return -1;
 		}
 		skb_put_zero(skb, mic_room);
-		wh = (void *)(skb->data + offsetof(struct pcie_dma_data, wh));
 	}
 
 	/* The 802.11 header has moved if the frame was encapsulated. */
 	if (mgmtframe)
-		wh = &((struct pcie_dma_data *)skb->data)->wh;
+		wh = (void *)(skb->data + offsetof(struct pcie_dma_data, wh));
 
 	index = SYSADPT_TX_WMM_QUEUES - index - 1;
 
