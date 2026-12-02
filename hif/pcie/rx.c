@@ -474,7 +474,7 @@ int pcie_rx_poll_napi(struct napi_struct *napi, int budget)
 refill:
 		pcie_rx_set_buff(pcie_priv, desc, curr_hndl, new_page);
 		/* Hand the descriptor back to the firmware last. */
-		wmb();
+		dma_wmb();
 		curr_hndl->pdesc->rx_control = EAGLE_RXD_CTRL_DRIVER_OWN;
 		curr_hndl = curr_hndl->pnext;
 		work_done++;

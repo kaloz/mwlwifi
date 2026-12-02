@@ -459,7 +459,6 @@ static void pcie_non_pfu_tx_done(struct mwl_priv *priv)
 			tx_desc->status =
 				cpu_to_le32(EAGLE_TXD_STATUS_IDLE);
 			tx_hndl->psk_buff = NULL;
-			wmb(); /*Data Memory Barrier*/
 
 			dma_data = (void *)done_skb->data;
 			info = IEEE80211_SKB_CB(done_skb);
@@ -578,8 +577,7 @@ void pcie_8864_tx_skbs(struct work_struct *work)
 		spin_unlock_bh(&priv->sta_lock);
 
 		if (pcie_priv->fw_desc_cnt[num] != prev_cnt) {
-			/* Ensure descriptor ownership writes precede doorbell */
-			wmb();
+			/* writel() orders the ownership writes before it. */
 			writel(MACREG_H2ARIC_BIT_PPA_READY,
 			       pcie_priv->iobase1 +
 			       MACREG_REG_H2A_INTERRUPT_EVENTS);
