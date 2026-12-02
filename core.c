@@ -891,6 +891,11 @@ static int mwl_wl_init(struct mwl_priv *priv)
 
 	ieee80211_hw_set(hw, SUPPORTS_PER_STA_GTK);
 	ieee80211_hw_set(hw, MFP_CAPABLE);
+	/* A station associating to an 802.11h AP sends Power Capability
+	 * and Supported Channels; the firmware already does 802.11h for
+	 * the AP's beacons.
+	 */
+	ieee80211_hw_set(hw, SPECTRUM_MGMT);
 
 	hw->wiphy->flags |= WIPHY_FLAG_IBSS_RSN;
 	hw->wiphy->flags |= WIPHY_FLAG_HAS_CHANNEL_SWITCH;
