@@ -54,7 +54,6 @@ struct pcie_tx_ctrl_ndp {
 	u32 rate;
 	u32 tcp_dst_src;
 	u32 tcp_sn;
-	u8 mic_room;
 } __packed;
 
 static int pcie_tx_ring_alloc_ndp(struct mwl_priv *priv)
@@ -114,9 +113,6 @@ static void pcie_tx_restore_hdr_ndp(struct sk_buff *skb)
 		skb_push(skb, tx_ctrl->hdrlen);
 		return;
 	}
-
-	if (tx_ctrl->mic_room)
-		skb_trim(skb, skb->len - tx_ctrl->mic_room);
 
 	/* Remove H/W dma header */
 	dma_data = (void *)skb->data;
@@ -223,6 +219,7 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 	struct ieee80211_tx_info *tx_info;
 	struct pcie_tx_ctrl_ndp *tx_ctrl;
 	struct pcie_tx_desc_ndp *pnext_tx_desc;
+	struct pcie_dma_data *dma_data;
 	struct ieee80211_hdr *wh;
 	u32 ctrl = 0;
 	dma_addr_t dma;
@@ -291,6 +288,8 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 				   tx_ctrl->tx_que_priority) |
 			FIELD_PREP(TXRING_CTRL_LEN_MASK, tx_skb->len);
 	} else {
+		dma_data = (void *)tx_skb->data;
+
 		/* Assigning rate code; use legacy 6mbps rate. */
 		pnext_tx_desc->u.rate_code = cpu_to_le16(RATECODE_TYPE_LEGACY |
 			FIELD_PREP(RATECODE_MCS_MASK, 0) | RATECODE_BW_20MHZ);
@@ -299,7 +298,7 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 		ctrl = FIELD_PREP(TXRING_CTRL_QID_MASK,
 				  tx_ctrl->tx_que_priority) |
 			FIELD_PREP(TXRING_CTRL_LEN_MASK,
-				   tx_skb->len - sizeof(struct pcie_dma_data)) |
+				   le16_to_cpu(dma_data->fwlen)) |
 			FIELD_PREP(TXRING_CTRL_TAG_MASK, TXRING_CTRL_TAG_MGMT);
 	}
 
@@ -660,7 +659,6 @@ static int pcie_tx_prepare_ndp(struct ieee80211_hw *hw,
 	bool start_ba_session = false;
 	bool status_sent = false;
 	struct pcie_tx_ctrl_ndp *tx_ctrl;
-	int mic_room = 0;
 
 	tx_info = IEEE80211_SKB_CB(skb);
 	k_conf = tx_info->control.hw_key;
@@ -770,12 +768,6 @@ static int pcie_tx_prepare_ndp(struct ieee80211_hw *hw,
 			ieee80211_free_txskb(hw, skb);
 			return -1;
 		}
-		if (k_conf &&
-		    (k_conf->cipher == WLAN_CIPHER_SUITE_CCMP ||
-		     k_conf->cipher == WLAN_CIPHER_SUITE_CCMP_256 ||
-		     k_conf->cipher == WLAN_CIPHER_SUITE_GCMP ||
-		     k_conf->cipher == WLAN_CIPHER_SUITE_GCMP_256))
-			mic_room = k_conf->icv_len;
 	} else {
 		tid = qos & 0x7;
 		if (sta && sta->deflink.ht_cap.ht_supported && !eapol_frame &&
@@ -839,19 +831,6 @@ static int pcie_tx_prepare_ndp(struct ieee80211_hw *hw,
 		}
 	}
 
-	if (mic_room) {
-		/* The firmware expects the length of a protected
-		 * management frame to include room for the MIC. The
-		 * tailroom of a clone is shared, so copy it first.
-		 */
-		if ((skb_cloned(skb) || skb_tailroom(skb) < mic_room) &&
-		    pskb_expand_head(skb, 0, mic_room, GFP_ATOMIC)) {
-			ieee80211_free_txskb(hw, skb);
-			return -1;
-		}
-		skb_put_zero(skb, mic_room);
-	}
-
 	/* The 802.11 header has moved if the frame was encapsulated. */
 	if (mgmtframe)
 		wh = (void *)(skb->data + offsetof(struct pcie_dma_data, wh));
@@ -862,7 +841,6 @@ static int pcie_tx_prepare_ndp(struct ieee80211_hw *hw,
 	tx_ctrl->tx_que_priority = tx_que_priority;
 	tx_ctrl->hdrlen = ieee80211_hdrlen(wh->frame_control);
 	tx_ctrl->flags = 0;
-	tx_ctrl->mic_room = mic_room;
 	if (!mgmtframe)
 		tx_ctrl->flags |= TX_CTRL_TYPE_DATA;
 	if (eapol_frame)
