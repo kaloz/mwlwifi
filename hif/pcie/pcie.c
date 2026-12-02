@@ -467,10 +467,29 @@ static void pcie_disable_data_tasks(struct ieee80211_hw *hw)
 	napi_disable(&pcie_priv->napi);
 }
 
+/* the counts of a command code, a new entry on its first use (NULL when the table is full) */
+static struct mwl_hc_stat *pcie_hc_stat(struct mwl_priv *priv, u16 cmd)
+{
+	int i;
+
+	for (i = 0; i < MWL_HC_STATS_MAX; i++) {
+		struct mwl_hc_stat *st = &priv->hc_stats[i];
+
+		if (st->code == cmd)
+			return st;
+		if (!st->code) {		/* code 0 is never sent */
+			st->code = cmd;
+			return st;
+		}
+	}
+	return NULL;
+}
+
 static int pcie_exec_cmd(struct ieee80211_hw *hw, unsigned short cmd)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
+	struct mwl_hc_stat *st = pcie_hc_stat(priv, cmd);
 	bool busy = false;
 
 	might_sleep();
@@ -487,7 +506,11 @@ static int pcie_exec_cmd(struct ieee80211_hw *hw, unsigned short cmd)
 			wiphy_debug(priv->hw->wiphy, "send cmd 0x%04x=%s\n",
 				    cmd, mwl_fwcmd_get_cmd_string(cmd));
 		pcie_send_cmd(pcie_priv);
+		if (st)
+			st->sent++;
 		if (pcie_wait_complete(priv, 0x8000 | cmd)) {
+			if (st)
+				st->timeout++;
 			wiphy_err(priv->hw->wiphy, "timeout: 0x%04x\n", cmd);
 			priv->in_send_cmd = false;
 			priv->cmd_timeout = true;
@@ -497,9 +520,22 @@ static int pcie_exec_cmd(struct ieee80211_hw *hw, unsigned short cmd)
 					MWL_VENDOR_EVENT_CMD_TIMEOUT);
 			return -EIO;
 		}
+		if (st) {
+			u16 result = le16_to_cpu(((struct hostcmd_header *)
+						  priv->pcmd_buf)->result);
+
+			if (result) {
+				st->err++;
+				st->last_err = result;
+			} else {
+				st->ok++;
+			}
+		}
 	} else {
 		wiphy_warn(priv->hw->wiphy,
 			   "previous command is running or module removed\n");
+		if (st)
+			st->busy++;
 		busy = true;
 	}
 
