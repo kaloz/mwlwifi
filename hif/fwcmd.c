@@ -305,7 +305,6 @@ static void mwl_fwcmd_parse_beacon(struct mwl_priv *priv,
 
 		switch (id) {
 		case WLAN_EID_COUNTRY:
-			beacon_info->ie_country_len = (elen + 2);
 			beacon_info->ie_country_ptr = (pos - 2);
 			break;
 		case WLAN_EID_SUPP_RATES:
@@ -661,13 +660,14 @@ static int mwl_fwcmd_set_country_code(struct mwl_priv *priv,
 {
 	struct hostcmd_cmd_set_country_code *pcmd = priv->pcmd_buf;
 	struct beacon_info *b_inf = &mwl_vif->beacon_info;
+	const struct element *elem = b_inf->ie_country_ptr;
 	u8 chnl_len;
 	bool a_band;
 	bool enable = false;
 
-	if (b_inf->ie_country_ptr) {
+	if (elem) {
 		/* The element has at least a 3-byte country string. */
-		if (b_inf->ie_country_len < 5)
+		if (elem->datalen < IEEE80211_COUNTRY_STRING_LEN)
 			return -EINVAL;
 
 		if (bss_conf->chanreq.oper.chan->band == NL80211_BAND_2GHZ)
@@ -677,7 +677,7 @@ static int mwl_fwcmd_set_country_code(struct mwl_priv *priv,
 		else
 			return -EINVAL;
 
-		chnl_len = b_inf->ie_country_len - 5;
+		chnl_len = elem->datalen - IEEE80211_COUNTRY_STRING_LEN;
 		if (a_band) {
 			if (chnl_len > sizeof(pcmd->domain_info.domain_entry_a))
 				return -EINVAL;
@@ -696,18 +696,18 @@ static int mwl_fwcmd_set_country_code(struct mwl_priv *priv,
 	pcmd->cmd_hdr.len = cpu_to_le16(sizeof(*pcmd));
 	pcmd->action = cpu_to_le32(enable);
 	if (enable) {
-		memcpy(pcmd->domain_info.country_string,
-		       b_inf->ie_country_ptr + 2, 3);
+		memcpy(pcmd->domain_info.country_string, elem->data,
+		       IEEE80211_COUNTRY_STRING_LEN);
 		if (a_band) {
 			pcmd->domain_info.g_chnl_len = 0;
 			pcmd->domain_info.a_chnl_len = chnl_len;
 			memcpy(pcmd->domain_info.domain_entry_a,
-			       b_inf->ie_country_ptr + 5, chnl_len);
+			       elem->data + IEEE80211_COUNTRY_STRING_LEN, chnl_len);
 		} else {
 			pcmd->domain_info.a_chnl_len = 0;
 			pcmd->domain_info.g_chnl_len = chnl_len;
 			memcpy(pcmd->domain_info.domain_entry_g,
-			       b_inf->ie_country_ptr + 5, chnl_len);
+			       elem->data + IEEE80211_COUNTRY_STRING_LEN, chnl_len);
 		}
 	}
 
