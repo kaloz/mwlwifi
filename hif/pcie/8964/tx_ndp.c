@@ -352,9 +352,9 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 static inline void pcie_tx_check_tcp_ack(struct sk_buff *tx_skb,
 					 struct pcie_tx_ctrl_ndp *tx_ctrl)
 {
+	unsigned int off, iphlen;
 	struct iphdr *iph;
 	struct tcphdr *tcph;
-	unsigned int off;
 
 	if (!(tx_ctrl->flags & TX_CTRL_TYPE_DATA) ||
 	    tx_skb->protocol != htons(ETH_P_IP))
@@ -364,22 +364,20 @@ static inline void pcie_tx_check_tcp_ack(struct sk_buff *tx_skb,
 	off = tx_ctrl->hdrlen + 8;
 	if (skb_headlen(tx_skb) < off + sizeof(*iph))
 		return;
-	iph = (struct iphdr *)(tx_skb->data + off);
-	if (iph->protocol != IPPROTO_TCP || iph->ihl < 5 ||
-	    skb_headlen(tx_skb) < off + iph->ihl * 4 + sizeof(*tcph))
+	iph = (void *)(tx_skb->data + off);
+	iphlen = iph->ihl * 4;
+	if (iph->protocol != IPPROTO_TCP || iphlen < sizeof(*iph) ||
+	    skb_headlen(tx_skb) < off + iphlen + sizeof(*tcph))
 		return;
-	tcph = (struct tcphdr *)((u8 *)iph + (iph->ihl * 4));
+	tcph = (void *)(tx_skb->data + off + iphlen);
 
-	if ((tcph->ack == 1) && (ntohs(iph->tot_len) ==
-	    (iph->ihl * 4 + tcph->doff * 4))) {
-		if (tcph->syn || tcph->fin)
-			return;
+	/* A bare ACK: no payload, SYN or FIN. */
+	if (!tcph->ack || tcph->syn || tcph->fin || ntohs(iph->tot_len) != iphlen + tcph->doff * 4)
+		return;
 
-		tx_ctrl->flags |= TX_CTRL_TCP_ACK;
-		tx_ctrl->tcp_dst_src = ntohs(tcph->source) |
-			(ntohs(tcph->dest) << 16);
-		tx_ctrl->tcp_sn = ntohl(tcph->ack_seq);
-	}
+	tx_ctrl->flags |= TX_CTRL_TCP_ACK;
+	tx_ctrl->tcp_dst_src = ntohs(tcph->source) | (ntohs(tcph->dest) << 16);
+	tx_ctrl->tcp_sn = ntohl(tcph->ack_seq);
 }
 
 int pcie_tx_init_ndp(struct ieee80211_hw *hw)
