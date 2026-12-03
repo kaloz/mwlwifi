@@ -400,6 +400,8 @@ struct mwl_vif {
 	bool is_hw_crypto_enabled;
 	/* 88W8964: type of encryption that the slot of this BSS got */
 	u8 group_encr_type;
+	/* 88W8964 mesh interface that was given a key */
+	bool mesh_secured;
 	/* The group key the firmware uses if group_encr_type isn't used, NULL if
 	 * none. Not for WEP.
 	 */

@@ -133,12 +133,36 @@ static const u32 cipher_suites_8964[] = {
 
 static const struct ieee80211_iface_limit ap_if_limits[] = {
 	{ .max = SYSADPT_NUM_OF_AP, .types = BIT(NL80211_IFTYPE_AP) },
+#if defined(CPTCFG_MAC80211_MESH) || defined(CONFIG_MAC80211_MESH)
+	{ .max = SYSADPT_NUM_OF_MESH, .types = BIT(NL80211_IFTYPE_MESH_POINT) },
+#endif
 	{ .max = SYSADPT_NUM_OF_CLIENT, .types = BIT(NL80211_IFTYPE_STATION) },
 };
 
 static const struct ieee80211_iface_combination ap_if_comb = {
 	.limits = ap_if_limits,
 	.n_limits = ARRAY_SIZE(ap_if_limits),
+	.max_interfaces = SYSADPT_NUM_OF_AP,
+	.num_different_channels = 1,
+	.radar_detect_widths =	BIT(NL80211_CHAN_WIDTH_20_NOHT) |
+				BIT(NL80211_CHAN_WIDTH_20) |
+				BIT(NL80211_CHAN_WIDTH_40) |
+				BIT(NL80211_CHAN_WIDTH_80) |
+				BIT(NL80211_CHAN_WIDTH_160),
+};
+
+/* The 88W8864 firmware builds the header of data frames itself and has no
+ * mesh control field, so peering works but no data passes. The 88W8964
+ * sends mesh data as raw frames instead (open mesh only).
+ */
+static const struct ieee80211_iface_limit ap_if_limits_no_mesh[] = {
+	{ .max = SYSADPT_NUM_OF_AP, .types = BIT(NL80211_IFTYPE_AP) },
+	{ .max = SYSADPT_NUM_OF_CLIENT, .types = BIT(NL80211_IFTYPE_STATION) },
+};
+
+static const struct ieee80211_iface_combination ap_if_comb_no_mesh = {
+	.limits = ap_if_limits_no_mesh,
+	.n_limits = ARRAY_SIZE(ap_if_limits_no_mesh),
 	.max_interfaces = SYSADPT_NUM_OF_AP,
 	.num_different_channels = 1,
 	.radar_detect_widths =	BIT(NL80211_CHAN_WIDTH_20_NOHT) |
@@ -989,7 +1013,14 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	hw->wiphy->interface_modes = 0;
 	hw->wiphy->interface_modes |= BIT(NL80211_IFTYPE_AP);
 	hw->wiphy->interface_modes |= BIT(NL80211_IFTYPE_STATION);
-	hw->wiphy->iface_combinations = &ap_if_comb;
+	if (priv->chip_type == MWL8964) {
+#if defined(CPTCFG_MAC80211_MESH) || defined(CONFIG_MAC80211_MESH)
+		hw->wiphy->interface_modes |= BIT(NL80211_IFTYPE_MESH_POINT);
+#endif
+		hw->wiphy->iface_combinations = &ap_if_comb;
+	} else {
+		hw->wiphy->iface_combinations = &ap_if_comb_no_mesh;
+	}
 	hw->wiphy->n_iface_combinations = 1;
 
 	/* These are bitmaps of chains. antenna_tx already is one and
