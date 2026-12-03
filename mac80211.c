@@ -229,7 +229,7 @@ static int mwl_mac80211_add_interface(struct ieee80211_hw *hw, struct ieee80211_
 	case NL80211_IFTYPE_AP:
 	case NL80211_IFTYPE_MESH_POINT:
 		if (vif->type == NL80211_IFTYPE_MESH_POINT)
-			if (priv->chip_type != MWL8997)
+			if (priv->chip_type != MWL8997 && priv->chip_type != MWL8964)
 				return -EPERM;
 		macids_supported = priv->ap_macids_supported;
 		break;
@@ -597,6 +597,19 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 
 	mwl_vif = mwl_dev_get_vif(vif);
 	addr = sta ? sta->addr : vif->addr;
+
+	/* The 88W8964 firmware takes group frames from a mesh peer for
+	 * another network's: it neither decrypts them nor passes them on
+	 * whole, so path discovery and broadcasts can't work in a secured
+	 * mesh. Refuse its peers in sta_state() instead.
+	 */
+	if (priv->chip_type == MWL8964 && vif->type == NL80211_IFTYPE_MESH_POINT) {
+		if (cmd_param == SET_KEY && !mwl_vif->mesh_secured) {
+			mwl_vif->mesh_secured = true;
+			wiphy_warn(hw->wiphy, "secured mesh is not supported, only open mesh\n");
+		}
+		return 1;
+	}
 
 	/* mac80211 does BIP in software. Don't tell the firmware anything
 	 * about the IGTK: an UPDATE_ENCRYPTION with ENCR_TYPE_DISABLE for
@@ -988,8 +1001,11 @@ static int mwl_mac80211_sta_state(struct ieee80211_hw *hw,
 	    new_state == IEEE80211_STA_AUTH)
 		mwl_mac80211_sta_remove(hw, vif, sta);
 
-	if (old_state == IEEE80211_STA_ASSOC &&
-	    new_state == IEEE80211_STA_AUTHORIZED &&
+	if (old_state == IEEE80211_STA_ASSOC && new_state == IEEE80211_STA_AUTHORIZED &&
+	    vif->type == NL80211_IFTYPE_MESH_POINT && mwl_dev_get_vif(vif)->mesh_secured)
+		return -EOPNOTSUPP;
+
+	if (old_state == IEEE80211_STA_ASSOC && new_state == IEEE80211_STA_AUTHORIZED &&
 	    sta_info->wds_on_authorize)
 		return mwl_mac80211_sta_authorize_wds(hw, vif, sta);
 

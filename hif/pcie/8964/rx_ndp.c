@@ -265,11 +265,34 @@ static inline void pcie_rx_process_fast_data(struct mwl_priv *priv,
 			hdrlen = 24;
 		}
 		break;
+	case NL80211_IFTYPE_MESH_POINT:
+		/* The firmware leaves the mesh control field at the start
+		 * of the payload, so only the header has to be rebuilt.
+		 */
+		if (is_multicast_ether_addr(skb->data)) {
+			fc |= cpu_to_le16(IEEE80211_FCTL_FROMDS);
+			/* DA TA SA */
+			ether_addr_copy(hdr.addr1, skb->data);
+			ether_addr_copy(hdr.addr2, sta->addr);
+			ether_addr_copy(hdr.addr3, skb->data + ETH_ALEN);
+			hdrlen = 24;
+		} else {
+			fc |= (cpu_to_le16(IEEE80211_FCTL_TODS) |
+			       cpu_to_le16(IEEE80211_FCTL_FROMDS));
+			/* RA TA DA SA */
+			ether_addr_copy(hdr.addr1, mwl_vif->bssid);
+			ether_addr_copy(hdr.addr2, sta->addr);
+			ether_addr_copy(hdr.addr3, skb->data);
+			ether_addr_copy(hdr.addr4, skb->data + ETH_ALEN);
+			hdrlen = 30;
+		}
+		break;
 	default:
 		goto drop_packet_unlock;
 	}
 
-	if (sta->wme) {
+	/* Mesh data always has a QoS field, to flag the mesh control. */
+	if (sta->wme || mwl_vif->type == NL80211_IFTYPE_MESH_POINT) {
 		fc |= cpu_to_le16(IEEE80211_STYPE_QOS_DATA);
 		hdrlen += 2;
 	}
@@ -302,8 +325,9 @@ static inline void pcie_rx_process_fast_data(struct mwl_priv *priv,
 			*qos_control = cpu_to_le16(
 				IEEE80211_QOS_CTL_ACK_POLICY_NOACK | 7);
 		else
-			*qos_control = cpu_to_le16(
-				IEEE80211_QOS_CTL_ACK_POLICY_NOACK);
+			*qos_control = cpu_to_le16(IEEE80211_QOS_CTL_ACK_POLICY_NOACK);
+		if (mwl_vif->type == NL80211_IFTYPE_MESH_POINT)
+			*qos_control |= cpu_to_le16(IEEE80211_QOS_CTL_MESH_CONTROL_PRESENT);
 	} else
 		memcpy(skb_push(skb, hdrlen), &hdr, hdrlen);
 	rcu_read_unlock();
@@ -327,9 +351,25 @@ static inline void pcie_rx_process_slow_data(struct mwl_priv *priv,
 	struct ieee80211_rx_status *status;
 	struct ieee80211_hdr *wh;
 	struct mwl_vif *mwl_vif = NULL;
-	struct sk_buff* monitor_skb;
+	struct sk_buff *monitor_skb;
+	struct pcie_dma_data *dma_data = (void *)skb->data;
+	__le16 qos = 0;
 
-	if (unlikely(!pcie_rx_remove_dma_header(skb, 0))) {
+	/* The DMA header has no QoS field, and with it the flag for the
+	 * mesh control field: set it again for data from a mesh peer.
+	 */
+	if (ieee80211_is_data_qos(dma_data->wh.frame_control) &&
+	    ieee80211_has_fromds(dma_data->wh.frame_control)) {
+		struct mwl_sta *peer;
+
+		scoped_guard(spinlock_bh, &priv->sta_lock) {
+			peer = utils_find_sta(priv, dma_data->wh.addr2);
+			if (peer && peer->is_mesh_node)
+				qos = cpu_to_le16(IEEE80211_QOS_CTL_MESH_CONTROL_PRESENT);
+		}
+	}
+
+	if (unlikely(!pcie_rx_remove_dma_header(skb, qos))) {
 		dev_kfree_skb_any(skb);
 		return;
 	}
@@ -379,8 +419,8 @@ static inline void pcie_rx_process_slow_data(struct mwl_priv *priv,
 			}
 		}
 
-		if (ieee80211_has_a4(wh->frame_control) &&
-		    !READ_ONCE(priv->wds_check)) {
+		/* 4-address mesh data doesn't come from a WDS station. */
+		if (ieee80211_has_a4(wh->frame_control) && !qos && !READ_ONCE(priv->wds_check)) {
 			/* Set the flag before queueing: the work clears it
 			 * and may run before this function continues.
 			 */

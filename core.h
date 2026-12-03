@@ -411,6 +411,8 @@ struct mwl_vif {
 	u8 sta_mac[ETH_ALEN];        /* Station mac address */
 	/* A flag to indicate is HW crypto is enabled for this bssid */
 	bool is_hw_crypto_enabled;
+	/* 88W8964 mesh interface that was given a key */
+	bool mesh_secured;
 	/* Indicate if this is station mode */
 	struct beacon_info beacon_info;
 	u8 *beacon_data;             /* copy of the template beacon_info points into */

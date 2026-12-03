@@ -39,10 +39,11 @@
 #define MGMT_TXQNUM             ((PROBE_RESPONSE_TXQNUM + 1))
 #define TXDONE_THRESHOLD        4
 
-#define TX_CTRL_TYPE_DATA       BIT(0)
-#define TX_CTRL_EAPOL           BIT(1)
-#define TX_CTRL_TCP_ACK         BIT(2)
-#define TX_CTRL_STATUS_SENT     BIT(4)
+#define TX_CTRL_TYPE_DATA BIT(0)
+#define TX_CTRL_EAPOL BIT(1)
+#define TX_CTRL_TCP_ACK BIT(2)
+#define TX_CTRL_STATUS_SENT BIT(4)
+#define TX_CTRL_MESH BIT(5)
 
 /* Transmission information to transmit a socket buffer.
  */
@@ -298,6 +299,16 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 		pnext_tx_desc->u.rate_code = cpu_to_le16(RATECODE_TYPE_LEGACY |
 			FIELD_PREP(RATECODE_MCS_MASK, 0) | RATECODE_BW_20MHZ);
 		pnext_tx_desc->u.max_retry = 5;
+		/* Unicast mesh data: let the firmware pick the rate. 6
+		 * Mbit/s gave about 1.5 Mbit/s, and with 5 retries a fixed
+		 * VHT rate lost a third of the frames.
+		 */
+		dma_data = (void *)tx_skb->data;
+		if ((tx_ctrl->flags & TX_CTRL_MESH) &&
+		    !is_multicast_ether_addr(dma_data->wh.addr1)) {
+			pnext_tx_desc->u.rate_code = cpu_to_le16(RATECODE_DEFAULT);
+			pnext_tx_desc->u.max_retry = 15;
+		}
 
 		ctrl = FIELD_PREP(TXRING_CTRL_QID_MASK,
 				  tx_ctrl->tx_que_priority) |
@@ -622,11 +633,12 @@ static int pcie_tx_prepare_ndp(struct ieee80211_hw *hw,
 	struct mwl_ampdu_stream *stream = NULL;
 	u16 tx_que_priority;
 	bool mgmtframe = false;
-	struct ieee80211_mgmt *mgmt;
+	struct ieee80211_mgmt *mgmt = NULL;
 	bool eapol_frame = false;
 	bool start_ba_session = false;
 	struct pcie_tx_ctrl_ndp *tx_ctrl;
 	bool status_sent = false;
+	bool mesh_data = false;
 
 	tx_info = IEEE80211_SKB_CB(skb);
 	k_conf = tx_info->control.hw_key;
@@ -664,6 +676,16 @@ static int pcie_tx_prepare_ndp(struct ieee80211_hw *hw,
 		mgmt = (void *)skb->data;
 	}
 
+	/* The firmware builds the header of data frames itself, without
+	 * mesh control. Send mesh data with mac80211's header, as it does
+	 * management frames.
+	 */
+	if (mwl_vif && mwl_vif->type == NL80211_IFTYPE_MESH_POINT &&
+	    ieee80211_is_data(wh->frame_control)) {
+		mgmtframe = true;
+		mesh_data = true;
+	}
+
 	/* The firmware builds the header of data frames itself, from the
 	 * queue they're sent on, so an injected data frame without a vif
 	 * can't be sent as it is.
@@ -674,7 +696,8 @@ static int pcie_tx_prepare_ndp(struct ieee80211_hw *hw,
 	}
 
 	if (mgmtframe) {
-		int addba_tid = utils_addba_req_tid(mgmt);
+		/* Mesh data is sent as management but has no mgmt header */
+		int addba_tid = mgmt ? utils_addba_req_tid(mgmt) : -1;
 
 		if (unlikely(addba_tid >= 0)) {
 			tid = addba_tid;
@@ -816,6 +839,8 @@ static int pcie_tx_prepare_ndp(struct ieee80211_hw *hw,
 		tx_ctrl->flags |= TX_CTRL_TYPE_DATA;
 	if (eapol_frame)
 		tx_ctrl->flags |= TX_CTRL_EAPOL;
+	if (mesh_data)
+		tx_ctrl->flags |= TX_CTRL_MESH;
 	/* With a rate, the status is reported as soon as the frame goes to
 	 * the firmware, which only reports completions 64 at a time. Do
 	 * that for null-data frames too: hostapd polls idle stations with
