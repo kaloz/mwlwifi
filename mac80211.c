@@ -530,6 +530,19 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 	mwl_vif = mwl_dev_get_vif(vif);
 	addr = sta ? sta->addr : vif->addr;
 
+	/* mac80211 does BIP in software. Don't tell the firmware anything
+	 * about the IGTK: an UPDATE_ENCRYPTION with ENCR_TYPE_DISABLE for
+	 * the BSS address would override the encryption type set for the
+	 * GTK, and break group addressed traffic.
+	 */
+	switch (key->cipher) {
+	case WLAN_CIPHER_SUITE_AES_CMAC:
+	case WLAN_CIPHER_SUITE_BIP_CMAC_256:
+	case WLAN_CIPHER_SUITE_BIP_GMAC_128:
+	case WLAN_CIPHER_SUITE_BIP_GMAC_256:
+		return 1;
+	}
+
 	if (cmd_param == SET_KEY) {
 		switch (key->cipher) {
 		case WLAN_CIPHER_SUITE_WEP40:
@@ -540,15 +553,29 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 			encr_type = ENCR_TYPE_CCMP;
 			if (priv->chip_type != MWL8964)
 				key->flags |= IEEE80211_KEY_FLAG_GENERATE_IV;
+			else
+				/* The 88W8964 firmware fills in the CCMP
+				 * header of data frames, but not of
+				 * protected management frames.
+				 */
+				key->flags |=
+					IEEE80211_KEY_FLAG_GENERATE_IV_MGMT;
 			break;
+		/* Only the 88W8964 offloads the following ciphers. As with
+		 * CCMP, its firmware doesn't fill in the header of protected
+		 * management frames.
+		 */
 		case WLAN_CIPHER_SUITE_CCMP_256:
 			encr_type = ENCR_TYPE_CCMP_256;
+			key->flags |= IEEE80211_KEY_FLAG_GENERATE_IV_MGMT;
 			break;
 		case WLAN_CIPHER_SUITE_GCMP:
 			encr_type = ENCR_TYPE_GCMP;
+			key->flags |= IEEE80211_KEY_FLAG_GENERATE_IV_MGMT;
 			break;
 		case WLAN_CIPHER_SUITE_GCMP_256:
 			encr_type = ENCR_TYPE_GCMP_256;
+			key->flags |= IEEE80211_KEY_FLAG_GENERATE_IV_MGMT;
 			break;
 		case WLAN_CIPHER_SUITE_TKIP:
 			encr_type = ENCR_TYPE_TKIP;
