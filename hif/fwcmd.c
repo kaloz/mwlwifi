@@ -3132,12 +3132,22 @@ int mwl_fwcmd_set_optimization_level(struct ieee80211_hw *hw, u8 opt_level)
 	return 0;
 }
 
-int mwl_fwcmd_set_wsc_ie(struct ieee80211_hw *hw, u8 len, u8 *data)
+int mwl_fwcmd_set_wsc_ie(struct ieee80211_hw *hw, u16 len, u8 *data)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct hostcmd_cmd_set_wsc_ie *pcmd;
 
 	pcmd = (struct hostcmd_cmd_set_wsc_ie *)&priv->pcmd_buf[0];
+
+	/* The command has room for WSC_IE_MAX_LENGTH bytes, which is all
+	 * the firmware ever received of a longer element.
+	 */
+	if (len > sizeof(pcmd->data)) {
+		wiphy_warn_ratelimited(hw->wiphy,
+				       "WSC element truncated from %u bytes\n",
+				       len);
+		len = sizeof(pcmd->data);
+	}
 
 	mutex_lock(&priv->fwcmd_mutex);
 
