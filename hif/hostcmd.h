@@ -1234,14 +1234,6 @@ struct hostcmd_cmd_get_fw_core_dump {
 	char buffer[MAX_CORE_DUMP_BUFFER];
 } __packed;
 
-struct hostcmd_cmd_get_fw_core_dump_ {
-	struct hostcmd_header cmd_hdr;
-	union {
-		struct coredump_cmd coredump;
-		struct debug_mem_cmd debug_mem;
-	} cmd_data;
-} __packed;
-
 /* HOSTCMD_CMD_802_11_SLOT_TIME */
 struct hostcmd_cmd_802_11_slot_time_mwl8997 {
 	struct hostcmd_header cmd_hdr;
