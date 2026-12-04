@@ -3776,7 +3776,7 @@ int mwl_fwcmd_set_slot_time(struct ieee80211_hw *hw, bool short_slot)
 	pcmd->cmd_hdr.cmd = cpu_to_le16(HOSTCMD_CMD_802_11_SLOT_TIME);
 	pcmd->cmd_hdr.len = cpu_to_le16(sizeof(*pcmd));
 	pcmd->action = cpu_to_le16(WL_SET);
-	pcmd->short_slot = cpu_to_le16(short_slot ? 1 : 0);
+	pcmd->short_slot = short_slot;
 
 	if (mwl_hif_exec_cmd(hw, HOSTCMD_CMD_802_11_SLOT_TIME)) {
 		mutex_unlock(&priv->fwcmd_mutex);
