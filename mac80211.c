@@ -934,6 +934,31 @@ static int mwl_mac80211_set_rts_threshold(struct ieee80211_hw *hw,
 	return mwl_fwcmd_set_rts_threshold(hw, value);
 }
 
+/* mac80211 from backports 6.18 (OpenWrt 25.12) passes the wiphy radio index
+ * to config and set_rts_threshold; older ones (OpenWrt 24.10) do not.  The
+ * radio index is ignored (one radio per wiphy).  MWL_OP picks the variant
+ * that matches struct ieee80211_ops at compile time.
+ */
+static int __maybe_unused mwl_mac80211_config_radio(struct ieee80211_hw *hw,
+						    int radio_idx, u32 changed)
+{
+	return mwl_mac80211_config(hw, changed);
+}
+
+static int __maybe_unused
+mwl_mac80211_set_rts_threshold_radio(struct ieee80211_hw *hw, int radio_idx,
+				     u32 value)
+{
+	return mwl_mac80211_set_rts_threshold(hw, value);
+}
+
+#define MWL_OP(member, fn)						\
+	__builtin_choose_expr(						\
+		__builtin_types_compatible_p(				\
+			typeof(((struct ieee80211_ops *)0)->member),	\
+			typeof(&fn##_radio)),				\
+		fn##_radio, fn)
+
 static int mwl_mac80211_sta_add(struct ieee80211_hw *hw,
 				struct ieee80211_vif *vif,
 				struct ieee80211_sta *sta)
@@ -1371,11 +1396,12 @@ const struct ieee80211_ops mwl_mac80211_ops = {
 	.stop               = mwl_mac80211_stop,
 	.add_interface      = mwl_mac80211_add_interface,
 	.remove_interface   = mwl_mac80211_remove_interface,
-	.config             = mwl_mac80211_config,
+	.config             = MWL_OP(config, mwl_mac80211_config),
 	.bss_info_changed   = mwl_mac80211_bss_info_changed,
 	.configure_filter   = mwl_mac80211_configure_filter,
 	.set_key            = mwl_mac80211_set_key,
-	.set_rts_threshold  = mwl_mac80211_set_rts_threshold,
+	.set_rts_threshold  = MWL_OP(set_rts_threshold,
+				     mwl_mac80211_set_rts_threshold),
 	.sta_add            = mwl_mac80211_sta_add,
 	.sta_remove         = mwl_mac80211_sta_remove,
 	.conf_tx            = mwl_mac80211_conf_tx,
