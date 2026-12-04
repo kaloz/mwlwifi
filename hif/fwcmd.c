@@ -2241,8 +2241,21 @@ err:
 	return -EIO;
 }
 
-int mwl_fwcmd_set_new_stn_add(struct ieee80211_hw *hw,
-			      struct ieee80211_vif *vif,
+/* The firmware picks the channel width toward a peer from its HT capability.
+ * A peer that can do 40 MHz but is linked at 20 MHz (say a mesh peer at HT20
+ * on an HT40 radio) must not get 40 MHz frames.
+ */
+static u16 mwl_fwcmd_peer_ht_cap(struct ieee80211_sta *sta)
+{
+	u16 cap = sta->deflink.ht_cap.cap;
+
+	if (sta->deflink.bandwidth < IEEE80211_STA_RX_BW_40)
+		cap &= ~(IEEE80211_HT_CAP_SUP_WIDTH_20_40 | IEEE80211_HT_CAP_SGI_40);
+
+	return cap;
+}
+
+int mwl_fwcmd_set_new_stn_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			      struct ieee80211_sta *sta)
 {
 	struct mwl_priv *priv = hw->priv;
@@ -2289,10 +2302,9 @@ int mwl_fwcmd_set_new_stn_add(struct ieee80211_hw *hw,
 				pcmd->peer_info.ht_rates[i] = 0;
 			}
 		}
-		pcmd->peer_info.ht_cap_info = cpu_to_le16(sta->deflink.ht_cap.cap);
-		pcmd->peer_info.mac_ht_param_info =
-			(sta->deflink.ht_cap.ampdu_factor & 3) |
-			((sta->deflink.ht_cap.ampdu_density & 7) << 2);
+		pcmd->peer_info.ht_cap_info = cpu_to_le16(mwl_fwcmd_peer_ht_cap(sta));
+		pcmd->peer_info.mac_ht_param_info = (sta->deflink.ht_cap.ampdu_factor & 3) |
+						    ((sta->deflink.ht_cap.ampdu_density & 7) << 2);
 	}
 
 	if (sta->deflink.vht_cap.vht_supported) {
@@ -2376,10 +2388,9 @@ int mwl_fwcmd_set_new_stn_add_sc4(struct ieee80211_hw *hw,
 				pcmd->peer_info.ht_rates[i] = 0;
 			}
 		}
-		pcmd->peer_info.ht_cap_info = cpu_to_le16(sta->deflink.ht_cap.cap);
-		pcmd->peer_info.mac_ht_param_info =
-			(sta->deflink.ht_cap.ampdu_factor & 3) |
-			((sta->deflink.ht_cap.ampdu_density & 7) << 2);
+		pcmd->peer_info.ht_cap_info = cpu_to_le16(mwl_fwcmd_peer_ht_cap(sta));
+		pcmd->peer_info.mac_ht_param_info = (sta->deflink.ht_cap.ampdu_factor & 3) |
+						    ((sta->deflink.ht_cap.ampdu_density & 7) << 2);
 	}
 
 	if (sta->deflink.vht_cap.vht_supported) {
