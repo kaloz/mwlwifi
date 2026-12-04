@@ -214,6 +214,7 @@ struct mwl_priv {
 
 	bool use_short_slot;
 	bool use_short_preamble;
+	int mgmt_rate; /* SET_FIXED_RATE management/multicast rate */
 
 	struct {
 		enum mwl_bus bus;
@@ -420,7 +421,6 @@ struct mwl_vif {
 	 */
 	u8 wsc_ie[WSC_IE_MAX_LENGTH];
 	u8 wsc_ie_len;
-	int basic_rate_idx;
 	u8 broadcast_ssid;
 };
 

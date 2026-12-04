@@ -174,8 +174,50 @@ static void mwl_mac80211_stop(struct ieee80211_hw *hw, bool suspend)
 	mwl_hif_tx_return_pkts(hw);
 }
 
-static int mwl_mac80211_add_interface(struct ieee80211_hw *hw,
-				      struct ieee80211_vif *vif)
+/* The firmware sends the management and multicast frames of the whole radio
+ * at one rate. Use the lowest rate that is basic in every AP and mesh BSS on
+ * the radio, so that the stations of each can receive it, or the lowest rate
+ * if they have none in common. force: set it even if it is unchanged, after
+ * a channel change.
+ */
+static void mwl_mgmt_rate_update(struct ieee80211_hw *hw, bool force)
+{
+	struct mwl_priv *priv = hw->priv;
+	struct ieee80211_channel *chan = hw->conf.chandef.chan;
+	struct ieee80211_vif *vif;
+	struct mwl_vif *mwl_vif;
+	u32 basic = ~0u;
+	int idx, rate;
+
+	if (!chan)
+		return;
+
+	scoped_guard(spinlock_bh, &priv->vif_lock) {
+		list_for_each_entry(mwl_vif, &priv->vif_list, list) {
+			vif = mwl_vif_to_ieee80211(mwl_vif);
+			if ((vif->type == NL80211_IFTYPE_AP ||
+			     vif->type == NL80211_IFTYPE_MESH_POINT) &&
+			    vif->bss_conf.basic_rates)
+				basic &= vif->bss_conf.basic_rates;
+		}
+	}
+
+	idx = ffs(basic);
+	idx = idx ? idx - 1 : 0;
+	if (chan->band == NL80211_BAND_2GHZ)
+		rate = idx < ARRAY_SIZE(mwl_rates_24) ? mwl_rates_24[idx].hw_value :
+							mwl_rates_24[0].hw_value;
+	else
+		rate = idx < ARRAY_SIZE(mwl_rates_50) ? mwl_rates_50[idx].hw_value :
+							mwl_rates_50[0].hw_value;
+
+	if (!force && rate == priv->mgmt_rate)
+		return;
+	if (!mwl_fwcmd_use_fixed_rate(hw, rate, rate))
+		priv->mgmt_rate = rate;
+}
+
+static int mwl_mac80211_add_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct mwl_vif *mwl_vif;
@@ -300,6 +342,7 @@ static void mwl_mac80211_remove_interface(struct ieee80211_hw *hw,
 	}
 
 	mwl_mac80211_remove_vif(priv, vif);
+	mwl_mgmt_rate_update(hw, false);
 }
 
 static int mwl_mac80211_config(struct ieee80211_hw *hw, int radio_idx,
@@ -307,7 +350,6 @@ static int mwl_mac80211_config(struct ieee80211_hw *hw, int radio_idx,
 {
 	struct mwl_priv *priv = hw->priv;
 	struct ieee80211_conf *conf = &hw->conf;
-	int rate = 0;
 	int rc;
 
 	wiphy_debug(hw->wiphy, "change: 0x%x\n", changed);
@@ -329,11 +371,9 @@ static int mwl_mac80211_config(struct ieee80211_hw *hw, int radio_idx,
 	if (conf->chandef.chan->band == NL80211_BAND_2GHZ) {
 		mwl_fwcmd_set_apmode(hw, AP_MODE_2_4GHZ_11AC_MIXED);
 		mwl_fwcmd_set_linkadapt_cs_mode(hw, LINK_CS_STATE_CONSERV);
-		rate = mwl_rates_24[0].hw_value;
 	} else if (conf->chandef.chan->band == NL80211_BAND_5GHZ) {
 		mwl_fwcmd_set_apmode(hw, AP_MODE_11AC);
 		mwl_fwcmd_set_linkadapt_cs_mode(hw, LINK_CS_STATE_AUTO);
-		rate = mwl_rates_50[0].hw_value;
 
 		if (conf->radar_enabled)
 			mwl_fwcmd_set_radar_detect(hw, MONITOR_START);
@@ -344,9 +384,7 @@ static int mwl_mac80211_config(struct ieee80211_hw *hw, int radio_idx,
 	rc = mwl_fwcmd_set_rf_channel(hw, conf);
 	if (rc)
 		return rc;
-	rc = mwl_fwcmd_use_fixed_rate(hw, rate, rate);
-	if (rc)
-		return rc;
+	mwl_mgmt_rate_update(hw, true);
 	rc = mwl_fwcmd_max_tx_power(hw, conf, 0);
 	if (rc)
 		return rc;
@@ -462,27 +500,8 @@ static void mwl_mac80211_bss_info_changed_ap(struct ieee80211_hw *hw,
 		}
 	}
 
-	if (changed & BSS_CHANGED_BASIC_RATES) {
-		int idx;
-		int rate;
-
-		/* Use lowest supported basic rate for multicasts
-		 * and management frames (such as probe responses --
-		 * beacons will always go out at 1 Mb/s).
-		 */
-		idx = ffs(vif->bss_conf.basic_rates);
-		if (idx)
-			idx--;
-		if (mwl_vif->basic_rate_idx != idx) {
-			if (hw->conf.chandef.chan->band == NL80211_BAND_2GHZ)
-				rate = mwl_rates_24[idx].hw_value;
-			else
-				rate = mwl_rates_50[idx].hw_value;
-
-			mwl_fwcmd_use_fixed_rate(hw, rate, rate);
-			mwl_vif->basic_rate_idx = idx;
-		}
-	}
+	if (changed & BSS_CHANGED_BASIC_RATES)
+		mwl_mgmt_rate_update(hw, false);
 
 	if (changed & (BSS_CHANGED_BEACON_INT | BSS_CHANGED_BEACON)) {
 		struct sk_buff *skb;
