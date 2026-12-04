@@ -20,6 +20,7 @@
 
 #include "sysadpt.h"
 #include "core.h"
+#include "compat.h"
 #include "utils.h"
 #include "hif/fwcmd.h"
 #include "hif/pcie/dev.h"
@@ -478,7 +479,7 @@ static void pcie_non_pfu_tx_done(struct mwl_priv *priv)
 			} else
 				memmove(dma_data->data - hdrlen, &dma_data->wh, hdrlen);
 			skb_pull(done_skb, sizeof(*dma_data) - hdrlen);
-			ieee80211_tx_status(priv->hw, done_skb);
+			ieee80211_tx_status_skb(priv->hw, done_skb);
 next:
 			tx_hndl = tx_hndl->pnext;
 			tx_desc = tx_hndl->pdesc;
@@ -719,9 +720,9 @@ void pcie_8864_tx_xmit(struct ieee80211_hw *hw,
 
 		if (unlikely(ieee80211_is_action(wh->frame_control) &&
 			     mgmt->u.action.category == WLAN_CATEGORY_BACK &&
-			     mgmt->u.action.u.addba_req.action_code ==
+			     MWL_ACTION_CODE(mgmt) ==
 			     WLAN_ACTION_ADDBA_REQ)) {
-			capab = le16_to_cpu(mgmt->u.action.u.addba_req.capab);
+			capab = le16_to_cpu(MWL_ADDBA_REQ(mgmt).capab);
 			tid = (capab & IEEE80211_ADDBA_PARAM_TID_MASK) >> 2;
 			index = utils_tid_to_ac(tid);
 		}
@@ -730,7 +731,7 @@ void pcie_8864_tx_xmit(struct ieee80211_hw *hw,
 	index = SYSADPT_TX_WMM_QUEUES - index - 1;
 	txpriority = index;
 
-	if (sta && sta->ht_cap.ht_supported &&
+	if (sta && sta->deflink.ht_cap.ht_supported &&
 	  !(xmitcontrol & EAGLE_TXD_XMITCTRL_USE_MC_RATE) &&
 	    ieee80211_is_data_qos(wh->frame_control)) {
 		tid = qos & 0xf;
