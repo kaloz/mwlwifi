@@ -72,6 +72,7 @@ char *mwl_fwcmd_get_cmd_string(unsigned short cmd)
 		{ HOSTCMD_CMD_BSS_START, "BssStart" },
 		{ HOSTCMD_CMD_AP_BEACON, "SetApBeacon" },
 		{ HOSTCMD_CMD_SET_NEW_STN, "SetNewStation" },
+		{ HOSTCMD_CMD_SET_STA_RATES, "SetStationRates" },
 		{ HOSTCMD_CMD_SET_APMODE, "SetApMode" },
 		{ HOSTCMD_CMD_SET_SWITCH_CHANNEL, "SetSwitchChannel" },
 		{ HOSTCMD_CMD_UPDATE_ENCRYPTION, "UpdateEncryption" },
@@ -693,11 +694,15 @@ einval:
 }
 
 static int mwl_fwcmd_set_ap_beacon(struct mwl_priv *priv,
-				   struct mwl_vif *mwl_vif,
-				   struct ieee80211_bss_conf *bss_conf)
+				   struct ieee80211_vif *vif)
 {
 	struct hostcmd_cmd_ap_beacon *pcmd;
 	struct ds_params *phy_ds_param_set;
+	struct mwl_vif *mwl_vif;
+	struct ieee80211_bss_conf *bss_conf;
+
+	mwl_vif = mwl_dev_get_vif(vif);
+	bss_conf = &vif->bss_conf;
 
 	/* wmm structure of start command is defined less one byte,
 	 * due to following field country is not used, add byte one
@@ -724,7 +729,7 @@ static int mwl_fwcmd_set_ap_beacon(struct mwl_priv *priv,
 	pcmd->cmd_hdr.macid = mwl_vif->macid;
 
 	ether_addr_copy(pcmd->start_cmd.sta_mac_addr, mwl_vif->bssid);
-	memcpy(pcmd->start_cmd.ssid, bss_conf->ssid, bss_conf->ssid_len);
+	memcpy(pcmd->start_cmd.ssid, vif->cfg.ssid, vif->cfg.ssid_len);
 	if (priv->chip_type == MWL8997)
 		ether_addr_copy(pcmd->start_cmd.bssid, mwl_vif->bssid);
 	pcmd->start_cmd.bss_type = 1;
@@ -734,7 +739,7 @@ static int mwl_fwcmd_set_ap_beacon(struct mwl_priv *priv,
 	phy_ds_param_set = &pcmd->start_cmd.phy_param_set.ds_param_set;
 	phy_ds_param_set->elem_id = WLAN_EID_DS_PARAMS;
 	phy_ds_param_set->len = sizeof(phy_ds_param_set->current_chnl);
-	phy_ds_param_set->current_chnl = bss_conf->chandef.chan->hw_value;
+	phy_ds_param_set->current_chnl = bss_conf->chanreq.oper.chan->hw_value;
 
 	pcmd->start_cmd.probe_delay = cpu_to_le16(10);
 	pcmd->start_cmd.cap_info = cpu_to_le16(mwl_vif->beacon_info.cap_info);
@@ -828,9 +833,9 @@ static int mwl_fwcmd_set_country_code(struct mwl_priv *priv,
 	bool enable = false;
 
 	if (b_inf->ie_country_ptr) {
-		if (bss_conf->chandef.chan->band == NL80211_BAND_2GHZ)
+		if (bss_conf->chanreq.oper.chan->band == NL80211_BAND_2GHZ)
 			a_band = false;
-		else if (bss_conf->chandef.chan->band == NL80211_BAND_5GHZ)
+		else if (bss_conf->chanreq.oper.chan->band == NL80211_BAND_5GHZ)
 			a_band = true;
 		else
 			return -EINVAL;
@@ -2151,8 +2156,110 @@ int mwl_fwcmd_bss_start(struct ieee80211_hw *hw,
 	return 0;
 }
 
-int mwl_fwcmd_set_beacon(struct ieee80211_hw *hw,
-			 struct ieee80211_vif *vif, u8 *beacon, int len)
+/* Basic and operational rate sets of the beacon's Supported / Extended
+ * Supported Rates elements, for the AP_BEACON command.
+ */
+static void mwl_fwcmd_beacon_rates(const u8 *ies, int ies_len,
+				   u8 *b_rate_set, u8 *op_rate_set)
+{
+	static const u8 eids[] = { WLAN_EID_SUPP_RATES,
+				   WLAN_EID_EXT_SUPP_RATES };
+	int bi = 0, oi = 0, e, i;
+	const u8 *ie;
+
+	for (e = 0; e < ARRAY_SIZE(eids); e++) {
+		ie = cfg80211_find_ie(eids[e], ies, ies_len);
+		if (!ie)
+			continue;
+		for (i = 0; i < ie[1]; i++) {
+			u8 rate = ie[2 + i];
+
+			if ((rate & 0x80) && bi < SYSADPT_MAX_DATA_RATES_G)
+				b_rate_set[bi++] = rate & 0x7f;
+			if (oi < SYSADPT_MAX_DATA_RATES_G)
+				op_rate_set[oi++] = rate & 0x7f;
+		}
+	}
+}
+
+/* Register the BSS MAC in firmware WITHOUT forging the beacon IEs.
+ *
+ * Sends AP_BEACON (0x1101) with an empty IE body - no RSN/RSNX/WMM/rates/
+ * country - to register the BSS MAC and its per-macid TX context in the
+ * hardware ACK filter.  The real beacon is transmitted by the driver
+ * (mwl_beacon_timer()) straight from the mac80211-built skb, so every IE
+ * mac80211 produces - RSN, RSNX (SAE H2E), MDE, ... - is carried verbatim.
+ *
+ * This replaces the legacy forge chain (parse_beacon -> set_ies ->
+ * set_wsc_ie -> set_ap_beacon -> spectrum/power/country), which hand-copies
+ * each element into the fixed start_cmd layout and must be extended by hand
+ * for every new IE.
+ *
+ * bcn_period (88W8864 stock fw 2c5b422c, checked over the air):
+ *  - beacon_int: the firmware emits its own empty-IE beacon (ESS only,
+ *    no RSN) every interval, racing the software beacon;
+ *  - 0: BSS_START is refused (the firmware checks bcn_period and
+ *    dtim_period), only the last registered BSS gets unicast;
+ *  - 0xFFFF: every BSS stays reachable and the firmware beacon drops to
+ *    one per ~64 s (base TBTT min(1000 TU, periods), per BSS base << k).
+ */
+static int mwl_fwcmd_register_bss(struct mwl_priv *priv,
+				  struct mwl_vif *mwl_vif,
+				  struct ieee80211_bss_conf *bss_conf,
+				  u16 cap_info, const u8 *ies, int ies_len)
+{
+	struct hostcmd_cmd_ap_beacon *pcmd;
+	struct ds_params *phy_ds_param_set;
+
+	pcmd = (struct hostcmd_cmd_ap_beacon *)&priv->pcmd_buf[0];
+
+	mutex_lock(&priv->fwcmd_mutex);
+
+	memset(pcmd, 0x00, sizeof(*pcmd));
+	pcmd->cmd_hdr.cmd = cpu_to_le16(HOSTCMD_CMD_AP_BEACON);
+	pcmd->cmd_hdr.len = cpu_to_le16(sizeof(*pcmd));
+	pcmd->cmd_hdr.macid = mwl_vif->macid;
+
+	ether_addr_copy(pcmd->start_cmd.sta_mac_addr, mwl_vif->bssid);
+	memcpy(pcmd->start_cmd.ssid, bss_conf->vif->cfg.ssid, bss_conf->vif->cfg.ssid_len);
+	if (priv->chip_type == MWL8997)
+		ether_addr_copy(pcmd->start_cmd.bssid, mwl_vif->bssid);
+	pcmd->start_cmd.bss_type = 1;
+	pcmd->start_cmd.bcn_period = cpu_to_le16(0xFFFF);
+	pcmd->start_cmd.dtim_period = bss_conf->dtim_period;
+
+	phy_ds_param_set = &pcmd->start_cmd.phy_param_set.ds_param_set;
+	phy_ds_param_set->elem_id = WLAN_EID_DS_PARAMS;
+	phy_ds_param_set->len = sizeof(phy_ds_param_set->current_chnl);
+	phy_ds_param_set->current_chnl = bss_conf->chanreq.oper.chan->hw_value;
+
+	/* Not IEs: BSS parameters the firmware uses itself (preamble/slot
+	 * time, basic and operational rates for mgmt/multicast and rate
+	 * adaptation).
+	 */
+	pcmd->start_cmd.probe_delay = cpu_to_le16(10);
+	pcmd->start_cmd.cap_info = cpu_to_le16(cap_info);
+	mwl_fwcmd_beacon_rates(ies, ies_len, pcmd->start_cmd.b_rate_set,
+			       pcmd->start_cmd.op_rate_set);
+
+	if (mwl_hif_exec_cmd(priv->hw, HOSTCMD_CMD_AP_BEACON)) {
+		mutex_unlock(&priv->fwcmd_mutex);
+		return -EIO;
+	}
+
+	mutex_unlock(&priv->fwcmd_mutex);
+
+	return 0;
+}
+
+/* Firmware-built beacons: the beacon IEs are copied into the firmware
+ * command layout and the firmware beacons on its own.  Used when the
+ * firmware runs its own client power save: the stock firmware of the chips
+ * other than the 88W8864.
+ */
+static int mwl_fwcmd_set_beacon_legacy(struct ieee80211_hw *hw,
+				       struct ieee80211_vif *vif,
+				       u8 *beacon, int len)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct mwl_vif *mwl_vif;
@@ -2173,7 +2280,7 @@ int mwl_fwcmd_set_beacon(struct ieee80211_hw *hw,
 	if (mwl_fwcmd_set_wsc_ie(hw, b_inf->ie_wsc_len, b_inf->ie_wsc_ptr))
 		goto err;
 
-	if (mwl_fwcmd_set_ap_beacon(priv, mwl_vif, &vif->bss_conf))
+	if (mwl_fwcmd_set_ap_beacon(priv, vif))
 		goto err;
 
 	if (b_inf->cap_info & WLAN_CAPABILITY_SPECTRUM_MGMT)
@@ -2203,6 +2310,162 @@ err:
 	return -EIO;
 }
 
+int mwl_fwcmd_set_beacon(struct ieee80211_hw *hw,
+			 struct ieee80211_vif *vif, u8 *beacon, int len)
+{
+	struct mwl_priv *priv = hw->priv;
+	struct mwl_vif *mwl_vif = mwl_dev_get_vif(vif);
+	struct ieee80211_mgmt *mgmt = (struct ieee80211_mgmt *)beacon;
+	int baselen = offsetof(struct ieee80211_mgmt, u.beacon.variable);
+	struct beacon_info *b_inf;
+	const u8 *ies, *pwr, *country;
+	int ies_len, rc;
+	u16 cap;
+
+	if (!priv->open_fw)
+		return mwl_fwcmd_set_beacon_legacy(hw, vif, beacon, len);
+
+	if (len < baselen)
+		return -EINVAL;
+
+	cap = le16_to_cpu(mgmt->u.beacon.capab_info);
+	ies = mgmt->u.beacon.variable;
+	ies_len = len - baselen;
+
+	rc = mwl_fwcmd_register_bss(priv, mwl_vif, &vif->bss_conf,
+				    cap, ies, ies_len);
+	if (rc)
+		return rc;
+
+	/* Regulatory / 802.11h state the firmware enforces on TX. */
+	rc = mwl_fwcmd_set_spectrum_mgmt(priv,
+					 !!(cap & WLAN_CAPABILITY_SPECTRUM_MGMT));
+	if (rc)
+		return rc;
+
+	pwr = cfg80211_find_ie(WLAN_EID_PWR_CONSTRAINT, ies, ies_len);
+	if (pwr && pwr[1] == 1) {
+		rc = mwl_fwcmd_set_power_constraint(priv, pwr[2]);
+		if (rc)
+			return rc;
+	}
+
+	/* set_country_code() reads the Country IE through beacon_info;
+	 * point it at the mac80211 beacon for the duration of the call.
+	 */
+	b_inf = &mwl_vif->beacon_info;
+	country = cfg80211_find_ie(WLAN_EID_COUNTRY, ies, ies_len);
+	b_inf->ie_country_ptr = (u8 *)country;
+	b_inf->ie_country_len = country ? country[1] + 2 : 0;
+	rc = mwl_fwcmd_set_country_code(priv, mwl_vif, &vif->bss_conf);
+	b_inf->ie_country_ptr = NULL;
+	b_inf->ie_country_len = 0;
+
+	return rc;
+}
+
+/* VHT rx MCS map code of one stream (0: MCS 0-7, 1: 0-8, 2: 0-9, 3: none)
+ * allowed by an iw MCS bitmap: the firmware only knows a highest MCS, so the
+ * mask can lower it to 7, 8 or 9 or drop the stream, not remove lower MCS.
+ */
+static u32 mwl_vht_mask_code(u16 m)
+{
+	if (!(m & 0x3ff))
+		return 3;
+	if (m & BIT(9))
+		return 2;
+	if (m & BIT(8))
+		return 1;
+	return 0;
+}
+
+/* The peer rate block of SET_NEW_STN / SET_STA_RATES: what the station
+ * supports, ANDed with the vif's iw bitrate mask when one is set.  Kept
+ * unmasked when the mask would leave no legacy and no HT rate at all.
+ */
+static void mwl_fwcmd_peer_rates(struct ieee80211_hw *hw,
+				 struct ieee80211_vif *vif,
+				 struct ieee80211_sta *sta,
+				 struct peer_info *pi)
+{
+	struct mwl_vif *mwl_vif = mwl_dev_get_vif(vif);
+	enum nl80211_band band = hw->conf.chandef.chan->band;
+	const struct cfg80211_bitrate_mask *m = NULL;
+	u32 rates = sta->deflink.supp_rates[band];
+	u16 ht_cap = sta->deflink.ht_cap.cap;
+	u8 ht[4] = { 0 };
+	int i;
+
+	if (mwl_vif->rate_mask_set)
+		m = &mwl_vif->rate_mask;
+
+	/* The firmware picks the channel width from the HT capability: a peer
+	 * able to do 40 MHz but linked at 20 MHz (a mesh peer at HT20 on our
+	 * HT40 radio) must not get 40 MHz frames.
+	 */
+	if (sta->deflink.bandwidth < IEEE80211_STA_RX_BW_40)
+		ht_cap &= ~(IEEE80211_HT_CAP_SUP_WIDTH_20_40 |
+			    IEEE80211_HT_CAP_SGI_40);
+
+	if (sta->deflink.ht_cap.ht_supported)
+		for (i = 0; i < 4 && i < sta->deflink.rx_nss; i++)
+			ht[i] = sta->deflink.ht_cap.mcs.rx_mask[i];
+
+	if (m) {
+		u32 r = rates & m->control[band].legacy;
+		bool any = !!r;
+		u8 h[4];
+
+		for (i = 0; i < 4; i++) {
+			h[i] = ht[i] & m->control[band].ht_mcs[i];
+			any |= !!h[i];
+		}
+		if (any) {
+			rates = r;
+			memcpy(ht, h, sizeof(ht));
+		}
+		if (m->control[band].gi == NL80211_TXRATE_FORCE_LGI)
+			ht_cap &= ~(IEEE80211_HT_CAP_SGI_20 |
+				    IEEE80211_HT_CAP_SGI_40);
+	}
+
+	if (band != NL80211_BAND_2GHZ)
+		rates <<= 5;
+	pi->legacy_rate_bitmap = cpu_to_le32(rates);
+
+	if (sta->deflink.ht_cap.ht_supported) {
+		memcpy(pi->ht_rates, ht, sizeof(ht));
+		pi->ht_cap_info = cpu_to_le16(ht_cap);
+		pi->mac_ht_param_info =
+			(sta->deflink.ht_cap.ampdu_factor & 3) |
+			((sta->deflink.ht_cap.ampdu_density & 7) << 2);
+	}
+
+	if (sta->deflink.vht_cap.vht_supported) {
+		u32 vcap = sta->deflink.vht_cap.cap, map;
+
+		map = (*((u32 *)&sta->deflink.vht_cap.vht_mcs.rx_mcs_map)) |
+			((0x0000FFFF >> (sta->deflink.rx_nss * 2))
+			 << (sta->deflink.rx_nss * 2));
+		if (m && band == NL80211_BAND_5GHZ) {
+			for (i = 0; i < NL80211_VHT_NSS_MAX; i++) {
+				u32 p = (map >> (2 * i)) & 3;
+				u32 c = mwl_vht_mask_code(m->control[band].vht_mcs[i]);
+
+				if (p != 3)
+					p = c == 3 ? 3 : min(p, c);
+				map = (map & ~(3u << (2 * i))) | (p << (2 * i));
+			}
+			if (m->control[band].gi == NL80211_TXRATE_FORCE_LGI)
+				vcap &= ~(IEEE80211_VHT_CAP_SHORT_GI_80 |
+					  IEEE80211_VHT_CAP_SHORT_GI_160);
+		}
+		pi->vht_max_rx_mcs = cpu_to_le32(map);
+		pi->vht_cap = cpu_to_le32(vcap);
+		pi->vht_rx_channel_width = sta->deflink.bandwidth;
+	}
+}
+
 int mwl_fwcmd_set_new_stn_add(struct ieee80211_hw *hw,
 			      struct ieee80211_vif *vif,
 			      struct ieee80211_sta *sta)
@@ -2211,7 +2474,6 @@ int mwl_fwcmd_set_new_stn_add(struct ieee80211_hw *hw,
 	struct mwl_vif *mwl_vif;
 	struct mwl_sta *sta_info;
 	struct hostcmd_cmd_set_new_stn *pcmd;
-	u32 rates;
 
 	mwl_vif = mwl_dev_get_vif(vif);
 	sta_info = mwl_dev_get_sta(sta);
@@ -2228,46 +2490,14 @@ int mwl_fwcmd_set_new_stn_add(struct ieee80211_hw *hw,
 	pcmd->action = cpu_to_le16(HOSTCMD_ACT_STA_ACTION_ADD);
 	pcmd->aid = cpu_to_le16(sta->aid);
 	pcmd->stn_id = cpu_to_le16(sta_info->stnid);
-	if (priv->chip_type == MWL8997)
+	if (priv->chip_type == MWL8997 ||
+	    vif->type == NL80211_IFTYPE_MESH_POINT)
 		pcmd->if_type = cpu_to_le16(vif->type);
 	else
 		pcmd->if_type = cpu_to_le16(1);
 	ether_addr_copy(pcmd->mac_addr, sta->addr);
 
-	if (hw->conf.chandef.chan->band == NL80211_BAND_2GHZ)
-		rates = sta->supp_rates[NL80211_BAND_2GHZ];
-	else
-		rates = sta->supp_rates[NL80211_BAND_5GHZ] << 5;
-	pcmd->peer_info.legacy_rate_bitmap = cpu_to_le32(rates);
-
-	if (sta->ht_cap.ht_supported) {
-		int i;
-
-		for (i = 0; i < 4; i++) {
-			if (i < sta->rx_nss) {
-				pcmd->peer_info.ht_rates[i] =
-					sta->ht_cap.mcs.rx_mask[i];
-			} else {
-				pcmd->peer_info.ht_rates[i] = 0;
-			}
-		}
-		pcmd->peer_info.ht_cap_info = cpu_to_le16(sta->ht_cap.cap);
-		pcmd->peer_info.mac_ht_param_info =
-			(sta->ht_cap.ampdu_factor & 3) |
-			((sta->ht_cap.ampdu_density & 7) << 2);
-	}
-
-	if (sta->vht_cap.vht_supported) {
-		u32 rx_mcs_map_mask = 0;
-
-		rx_mcs_map_mask = ((0x0000FFFF) >> (sta->rx_nss * 2))
-			<< (sta->rx_nss * 2);
-		pcmd->peer_info.vht_max_rx_mcs =
-			cpu_to_le32((*((u32 *)
-			&sta->vht_cap.vht_mcs.rx_mcs_map)) | rx_mcs_map_mask);
-		pcmd->peer_info.vht_cap = cpu_to_le32(sta->vht_cap.cap);
-		pcmd->peer_info.vht_rx_channel_width = sta->bandwidth;
-	}
+	mwl_fwcmd_peer_rates(hw, vif, sta, &pcmd->peer_info);
 
 	pcmd->is_qos_sta = sta->wme;
 	pcmd->qos_info = ((sta->uapsd_queues << 4) | (sta->max_sp << 1));
@@ -2286,6 +2516,56 @@ int mwl_fwcmd_set_new_stn_add(struct ieee80211_hw *hw,
 			mutex_unlock(&priv->fwcmd_mutex);
 			return -EIO;
 		}
+	}
+
+	mutex_unlock(&priv->fwcmd_mutex);
+
+	return 0;
+}
+
+/* True when the vif's rate mask leaves an HT peer without any HT MCS.  Such a
+ * peer must not keep or open A-MPDU sessions: an A-MPDU needs an HT PPDU, and
+ * the firmware keeps aggregating the frames of a block-ack session it then
+ * sends at a legacy rate, which the peer drops (seen: 100 % loss).
+ */
+bool mwl_fwcmd_sta_ht_masked_out(struct ieee80211_hw *hw,
+				 struct ieee80211_vif *vif,
+				 struct ieee80211_sta *sta)
+{
+	struct peer_info pi = {};
+
+	if (!sta->deflink.ht_cap.ht_supported)
+		return false;
+	mwl_fwcmd_peer_rates(hw, vif, sta, &pi);
+	return !(pi.ht_rates[0] | pi.ht_rates[1] | pi.ht_rates[2] |
+		 pi.ht_rates[3]);
+}
+
+int mwl_fwcmd_set_sta_rates(struct ieee80211_hw *hw,
+			    struct ieee80211_vif *vif,
+			    struct ieee80211_sta *sta)
+{
+	struct mwl_priv *priv = hw->priv;
+	struct mwl_vif *mwl_vif = mwl_dev_get_vif(vif);
+	struct hostcmd_cmd_set_sta_rates *pcmd;
+
+	if (!priv->open_fw)
+		return -EOPNOTSUPP;
+
+	pcmd = (struct hostcmd_cmd_set_sta_rates *)&priv->pcmd_buf[0];
+
+	mutex_lock(&priv->fwcmd_mutex);
+
+	memset(pcmd, 0x00, sizeof(*pcmd));
+	pcmd->cmd_hdr.cmd = cpu_to_le16(HOSTCMD_CMD_SET_STA_RATES);
+	pcmd->cmd_hdr.len = cpu_to_le16(sizeof(*pcmd));
+	pcmd->cmd_hdr.macid = mwl_vif->macid;
+	ether_addr_copy(pcmd->mac_addr, sta->addr);
+	mwl_fwcmd_peer_rates(hw, vif, sta, &pcmd->peer_info);
+
+	if (mwl_hif_exec_cmd(hw, HOSTCMD_CMD_SET_STA_RATES)) {
+		mutex_unlock(&priv->fwcmd_mutex);
+		return -EIO;
 	}
 
 	mutex_unlock(&priv->fwcmd_mutex);
@@ -2322,38 +2602,38 @@ int mwl_fwcmd_set_new_stn_add_sc4(struct ieee80211_hw *hw,
 	ether_addr_copy(pcmd->mac_addr, sta->addr);
 
 	if (hw->conf.chandef.chan->band == NL80211_BAND_2GHZ)
-		rates = sta->supp_rates[NL80211_BAND_2GHZ];
+		rates = sta->deflink.supp_rates[NL80211_BAND_2GHZ];
 	else
-		rates = sta->supp_rates[NL80211_BAND_5GHZ] << 5;
+		rates = sta->deflink.supp_rates[NL80211_BAND_5GHZ] << 5;
 	pcmd->peer_info.legacy_rate_bitmap = cpu_to_le32(rates);
 
-	if (sta->ht_cap.ht_supported) {
+	if (sta->deflink.ht_cap.ht_supported) {
 		int i;
 
 		for (i = 0; i < 4; i++) {
-			if (i < sta->rx_nss) {
+			if (i < sta->deflink.rx_nss) {
 				pcmd->peer_info.ht_rates[i] =
-					sta->ht_cap.mcs.rx_mask[i];
+					sta->deflink.ht_cap.mcs.rx_mask[i];
 			} else {
 				pcmd->peer_info.ht_rates[i] = 0;
 			}
 		}
-		pcmd->peer_info.ht_cap_info = cpu_to_le16(sta->ht_cap.cap);
+		pcmd->peer_info.ht_cap_info = cpu_to_le16(sta->deflink.ht_cap.cap);
 		pcmd->peer_info.mac_ht_param_info =
-			(sta->ht_cap.ampdu_factor & 3) |
-			((sta->ht_cap.ampdu_density & 7) << 2);
+			(sta->deflink.ht_cap.ampdu_factor & 3) |
+			((sta->deflink.ht_cap.ampdu_density & 7) << 2);
 	}
 
-	if (sta->vht_cap.vht_supported) {
+	if (sta->deflink.vht_cap.vht_supported) {
 		u32 rx_mcs_map_mask = 0;
 
-		rx_mcs_map_mask = ((0x0000FFFF) >> (sta->rx_nss * 2))
-			<< (sta->rx_nss * 2);
+		rx_mcs_map_mask = ((0x0000FFFF) >> (sta->deflink.rx_nss * 2))
+			<< (sta->deflink.rx_nss * 2);
 		pcmd->peer_info.vht_max_rx_mcs =
 			cpu_to_le32((*((u32 *)
-			&sta->vht_cap.vht_mcs.rx_mcs_map)) | rx_mcs_map_mask);
-		pcmd->peer_info.vht_cap = cpu_to_le32(sta->vht_cap.cap);
-		pcmd->peer_info.vht_rx_channel_width = sta->bandwidth;
+			&sta->deflink.vht_cap.vht_mcs.rx_mcs_map)) | rx_mcs_map_mask);
+		pcmd->peer_info.vht_cap = cpu_to_le32(sta->deflink.vht_cap.cap);
+		pcmd->peer_info.vht_rx_channel_width = sta->deflink.bandwidth;
 	}
 
 	pcmd->is_qos_sta = sta->wme;
@@ -2678,9 +2958,16 @@ int mwl_fwcmd_encryption_set_key(struct ieee80211_hw *hw,
 	else {
 		action = ENCR_ACTION_TYPE_SET_GROUP_KEY;
 		if (vif->type == NL80211_IFTYPE_MESH_POINT &&
-		    !ether_addr_equal(mwl_vif->bssid, addr))
+		    !ether_addr_equal(mwl_vif->bssid, addr)) {
+			struct mwl_sta *sta_info = utils_find_sta(priv, addr);
+
 			pcmd->key_param.key_info |=
 				cpu_to_le32(ENCR_KEY_FLAG_RXGROUPKEY);
+			if (sta_info && sta_info->grp_stnid)
+				pcmd->key_param.key_info |=
+					cpu_to_le32(sta_info->grp_stnid <<
+						    ENCR_KEY_FLAG_GRP_STNID_SHIFT);
+		}
 	}
 
 	switch (key->cipher) {
@@ -2873,9 +3160,9 @@ int mwl_fwcmd_create_ba(struct ieee80211_hw *hw,
 	pcmd->ba_info.create_params.flags = cpu_to_le32(ba_flags);
 	pcmd->ba_info.create_params.queue_id = stream->idx;
 	pcmd->ba_info.create_params.param_info =
-		(stream->sta->ht_cap.ampdu_factor &
+		(stream->sta->deflink.ht_cap.ampdu_factor &
 		 IEEE80211_HT_AMPDU_PARM_FACTOR) |
-		((stream->sta->ht_cap.ampdu_density << 2) &
+		((stream->sta->deflink.ht_cap.ampdu_density << 2) &
 		 IEEE80211_HT_AMPDU_PARM_DENSITY);
 	if (direction == BA_FLAG_DIRECTION_UP) {
 		pcmd->ba_info.create_params.reset_seq_no = 0;
@@ -2885,9 +3172,9 @@ int mwl_fwcmd_create_ba(struct ieee80211_hw *hw,
 		pcmd->ba_info.create_params.current_seq = cpu_to_le16(0);
 	}
 	if (priv->chip_type == MWL8964 &&
-	    stream->sta->vht_cap.vht_supported) {
+	    stream->sta->deflink.vht_cap.vht_supported) {
 		pcmd->ba_info.create_params.vht_rx_factor =
-			cpu_to_le32((stream->sta->vht_cap.cap  &
+			cpu_to_le32((stream->sta->deflink.vht_cap.cap  &
 			IEEE80211_VHT_CAP_MAX_A_MPDU_LENGTH_EXPONENT_MASK) >>
 			IEEE80211_VHT_CAP_MAX_A_MPDU_LENGTH_EXPONENT_SHIFT);
 	}
@@ -3708,11 +3995,7 @@ int mwl_fwcmd_get_fw_core_dump(struct ieee80211_hw *hw,
 	core_dump->context = pcmd->cmd_data.coredump.context;
 	core_dump->size_kb = pcmd->cmd_data.coredump.size_kb;
 	core_dump->flags = pcmd->cmd_data.coredump.flags;
-	memcpy(buff,
-	       (const void *)((u32)pcmd +
-	       sizeof(struct hostcmd_cmd_get_fw_core_dump) -
-	       sizeof(struct hostcmd_cmd_get_fw_core_dump_)),
-	       MAX_CORE_DUMP_BUFFER);
+	memcpy(buff, pcmd->buffer, MAX_CORE_DUMP_BUFFER);
 
 	mutex_unlock(&priv->fwcmd_mutex);
 

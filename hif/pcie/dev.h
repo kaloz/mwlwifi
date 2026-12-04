@@ -153,6 +153,26 @@ struct pcie_tx_hndl {
 	struct sk_buff *psk_buff;
 	struct pcie_tx_desc *pdesc;
 	struct pcie_tx_hndl *pnext;
+	u16 txs_cookie;              /* 0: no status requested, else cookie + 1 */
+};
+
+/* per-frame TX status from the open-source 88W8864 firmware (open_fw): the
+ * frame's descriptor carries a request (reserved = 1 | cookie << 8); a later
+ * returned descriptor carries the report in its status word at offset 48:
+ * bit 31 valid, bit 0 acknowledged, bits 8-15 retries, bits 16-23 the cookie
+ * of the reported frame (the bytes before offset 48 do not reach the host).
+ */
+#define PCIE_TXS_SLOTS          256
+#define PCIE_TXS_DESC_OFF       48   /* status word in the tx descriptor */
+#define PCIE_TXS_VALID          0x80000000
+#define PCIE_TXS_ACK            0x00000001
+
+struct pcie_txs_slot {
+	struct sk_buff *skb;         /* parked until its report */
+	unsigned long since;
+	u32 status;                  /* report seen before the frame was parked */
+	bool inflight;
+	bool have_status;
 };
 
 /* Receive rate information constants */
@@ -179,6 +199,10 @@ struct pcie_tx_hndl {
 #define MWL_RX_RATE_RT_MASK           0xFF00
 #define MWL_RX_RATE_RT_SHIFT          8
 
+/* pcie_rx_desc.fw_flags */
+#define MWL_RXD_FW_DECRYPTED          0x01 /* decrypted, IV / MIC stripped */
+#define MWL_RXD_FW_CCMP_HDR           0x02 /* raw CCMP header in reserved1 */
+
 struct pcie_rx_desc {
 	__le16 pkt_len;              /* total length of received data      */
 	__le16 rate;                 /* receive rate information           */
@@ -189,12 +213,14 @@ struct pcie_rx_desc {
 	__le32 hw_rssi_info;
 	__le32 hw_noise_floor_info;
 	u8 noise_floor;
-	u8 reserved[3];
+	u8 reserved0;                /* open fw: 0xA0 on a duplicate   */
+	u8 fw_flags;                 /* open fw 7.2.240.8+: MWL_RXD_*  */
+	u8 reserved2;
 	u8 rssi;                     /* received signal strengt indication */
 	u8 status;                   /* status field containing USED bit   */
 	u8 channel;                  /* channel this pkt was received on   */
 	u8 rx_control;               /* the control element of the desc    */
-	__le32 reserved1[3];
+	__le32 reserved1[3];         /* open fw 7.2.240.12+: CCMP header  */
 } __packed;
 
 struct pcie_rx_hndl {
@@ -598,6 +624,8 @@ struct pcie_priv {
 	/* various descriptor data */
 	/* for tx descriptor data  */
 	spinlock_t tx_desc_lock ____cacheline_aligned_in_smp;
+	struct pcie_txs_slot txs[PCIE_TXS_SLOTS];
+	u8 txs_next;
 	struct pcie_desc_data desc_data[PCIE_NUM_OF_DESC_DATA];
 	/* number of descriptors owned by fw at any one time */
 	int fw_desc_cnt[PCIE_NUM_OF_DESC_DATA];

@@ -54,6 +54,7 @@
 #define HOSTCMD_CMD_AP_BEACON                   0x1101 /* per-vif */
 #define HOSTCMD_CMD_SET_WDS_MODE                0x1110 /* per-vif */
 #define HOSTCMD_CMD_SET_NEW_STN                 0x1111 /* per-vif */
+#define HOSTCMD_CMD_SET_STA_RATES               0x11F0 /* open firmware */
 #define HOSTCMD_CMD_SET_APMODE                  0x1114
 #define HOSTCMD_CMD_SET_SWITCH_CHANNEL          0x1121
 #define HOSTCMD_CMD_UPDATE_ENCRYPTION           0x1122 /* per-vif */
@@ -153,6 +154,8 @@
 #define ENCR_KEY_FLAG_TXGROUPKEY                0x00000004
 #define ENCR_KEY_FLAG_PAIRWISE                  0x00000008
 #define ENCR_KEY_FLAG_TSC_VALID                 0x00000040
+/* open firmware: station id whose key slot takes a mesh peer's group key */
+#define ENCR_KEY_FLAG_GRP_STNID_SHIFT           8
 #define ENCR_KEY_FLAG_WEP_TXKEY                 0x01000000
 #define ENCR_KEY_FLAG_MICKEY_VALID              0x02000000
 
@@ -759,6 +762,13 @@ struct hostcmd_cmd_set_new_stn {
 	u8 qos_info;
 	u8 is_qos_sta;
 	__le32 fw_sta_ptr;
+} __packed;
+
+/* HOSTCMD_CMD_SET_STA_RATES: new rate block of a known station (open firmware) */
+struct hostcmd_cmd_set_sta_rates {
+	struct hostcmd_header cmd_hdr;
+	u8 mac_addr[ETH_ALEN];
+	struct peer_info peer_info;
 } __packed;
 
 struct retry_cnt_qos {

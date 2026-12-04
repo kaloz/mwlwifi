@@ -188,6 +188,19 @@ err:
 	return -EIO;
 }
 
+/* The open-source 88W8864 firmware announces itself by its release number
+ * (7.2.240.x); each feature the driver relies on came with a given patch
+ * level of it.
+ */
+static bool mwl_open_fw_at_least(struct mwl_priv *priv, u32 patch)
+{
+	u32 rel = priv->hw_data.fw_release_num;
+
+	return priv->chip_type == MWL8864 &&
+	       (rel & MWL_OPEN_FW_MASK) == MWL_OPEN_FW_RELEASE &&
+	       (rel & ~MWL_OPEN_FW_MASK) >= patch;
+}
+
 static int mwl_init_firmware(struct mwl_priv *priv, const char *fw_name,
 			     const char *cal_name, const char *txpwrlmt_name)
 {
@@ -735,8 +748,8 @@ static void mwl_chnl_switch_event(struct work_struct *work)
 		vif = container_of((void *)mwl_vif, struct ieee80211_vif,
 				   drv_priv);
 
-		if (vif->csa_active)
-			ieee80211_csa_finish(vif);
+		if (vif->bss_conf.csa_active)
+			ieee80211_csa_finish(vif, 0);
 	}
 	spin_unlock_bh(&priv->vif_lock);
 
@@ -796,18 +809,12 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	ieee80211_hw_set(hw, SIGNAL_DBM);
 	ieee80211_hw_set(hw, HAS_RATE_CONTROL);
 
-	/* Ask mac80211 not to trigger PS mode
-	 * based on PM bit of incoming frames.
-	 */
-	ieee80211_hw_set(hw, AP_LINK_PS);
-
 	ieee80211_hw_set(hw, SUPPORTS_PER_STA_GTK);
 	ieee80211_hw_set(hw, MFP_CAPABLE);
 
 	hw->wiphy->flags |= WIPHY_FLAG_IBSS_RSN;
 	hw->wiphy->flags |= WIPHY_FLAG_HAS_CHANNEL_SWITCH;
 	hw->wiphy->flags |= WIPHY_FLAG_SUPPORTS_TDLS;
-	hw->wiphy->flags |= WIPHY_FLAG_AP_UAPSD;
 	if (priv->chip_type == MWL8964) {
 		hw->wiphy->cipher_suites = cipher_suites_8964;
 		hw->wiphy->n_cipher_suites = ARRAY_SIZE(cipher_suites_8964);
@@ -867,6 +874,44 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	if (rc) {
 		wiphy_err(hw->wiphy, "fail to initialize host interface\n");
 		goto err_hif_init;
+	}
+
+	/* The 88W8864 runs the open-source firmware (88w8864-firmware,
+	 * firmware/os) only: it announces itself by its release number, and
+	 * from MWL_OPEN_FW_MIN on it has everything the driver relies on.
+	 */
+	if (priv->chip_type == MWL8864) {
+		if (!mwl_open_fw_at_least(priv, MWL_OPEN_FW_MIN)) {
+			u32 rel = priv->hw_data.fw_release_num;
+
+			wiphy_err(hw->wiphy,
+				  "88W8864 needs the open-source firmware 7.2.240.%u or later, found %u.%u.%u.%u\n",
+				  MWL_OPEN_FW_MIN, (rel >> 24) & 0xff,
+				  (rel >> 16) & 0xff, (rel >> 8) & 0xff, rel & 0xff);
+			rc = -ENODEV;
+			goto err_open_fw;
+		}
+		priv->open_fw = true;
+	}
+	wiphy_info(hw->wiphy, "beacons built by %s\n", priv->open_fw ?
+		   "mac80211 (open firmware), per-frame tx status from the firmware" :
+		   "the firmware");
+
+	/* With the open firmware, mac80211 builds the beacons (and so the
+	 * TIM), tracks dozing stations and buffers their frames.  With the
+	 * stock firmware of the other chips, the firmware keeps doing it.
+	 */
+	if (!priv->open_fw) {
+		ieee80211_hw_set(hw, AP_LINK_PS);
+		/* U-APSD needs end-of-service-period tx status we cannot report */
+		hw->wiphy->flags |= WIPHY_FLAG_AP_UAPSD;
+	} else {
+		/* Our software beacons go through the tx path and get a tx
+		 * status, which already shows them on monitor interfaces with
+		 * their sequence number: keep ieee80211_beacon_get() from adding
+		 * a second, unsequenced copy.
+		 */
+		ieee80211_hw_set(hw, BEACON_TX_STATUS);
 	}
 
 	SET_IEEE80211_PERM_ADDR(hw, priv->hw_data.mac_addr);
@@ -979,6 +1024,7 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	priv->jiffies_ampdu = jiffies;
 	return rc;
 
+err_open_fw:
 err_register_hw:
 err_register_irq:
 	mwl_hif_deinit(hw);
