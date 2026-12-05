@@ -594,11 +594,28 @@ static void mwl_fwcmd_parse_beacon(struct mwl_priv *priv,
 	}
 }
 
+/* Append an element to the proprietary element list of SET_IES, if it fits
+ * in the firmware's buffer for it.
+ */
+static bool mwl_fwcmd_append_ie(struct hostcmd_cmd_set_ies *pcmd, u16 *len,
+				const u8 *ie, u16 ie_len)
+{
+	if (*len + ie_len > sizeof(pcmd->ie_list_proprietary))
+		return false;
+
+	if (ie_len)
+		memcpy(pcmd->ie_list_proprietary + *len, ie, ie_len);
+	*len += ie_len;
+
+	return true;
+}
+
 static int mwl_fwcmd_set_ies(struct mwl_priv *priv, struct mwl_vif *mwl_vif)
 {
 	struct hostcmd_cmd_set_ies *pcmd;
 	struct beacon_info *beacon = &mwl_vif->beacon_info;
 	u16 ie_list_len_proprietary = 0;
+	bool ok = true;
 
 	if (beacon->ie_ht_len > sizeof(pcmd->ie_list_ht))
 		goto einval;
@@ -623,56 +640,58 @@ static int mwl_fwcmd_set_ies(struct mwl_priv *priv, struct mwl_vif *mwl_vif)
 	memcpy(pcmd->ie_list_vht, beacon->ie_vht_ptr, beacon->ie_vht_len);
 	pcmd->ie_list_len_vht = cpu_to_le16(beacon->ie_vht_len);
 
-	memcpy(pcmd->ie_list_proprietary, beacon->ie_meshid_ptr,
-	       beacon->ie_meshid_len);
-	ie_list_len_proprietary = beacon->ie_meshid_len;
-
-	memcpy(pcmd->ie_list_proprietary + ie_list_len_proprietary,
-	       beacon->ie_meshcfg_ptr, beacon->ie_meshcfg_len);
-	ie_list_len_proprietary += beacon->ie_meshcfg_len;
-
-	memcpy(pcmd->ie_list_proprietary + ie_list_len_proprietary,
-	       beacon->ie_meshchsw_ptr, beacon->ie_meshchsw_len);
-	ie_list_len_proprietary += beacon->ie_meshchsw_len;
-
-	if (priv->chip_type == MWL8897) {
-		memcpy(pcmd->ie_list_proprietary + ie_list_len_proprietary,
-		       beacon->ie_wmm_ptr, beacon->ie_wmm_len);
-		ie_list_len_proprietary += mwl_vif->beacon_info.ie_wmm_len;
+	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
+				  beacon->ie_meshid_ptr, beacon->ie_meshid_len);
+	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
+				  beacon->ie_meshcfg_ptr,
+				  beacon->ie_meshcfg_len);
+	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
+				  beacon->ie_meshchsw_ptr,
+				  beacon->ie_meshchsw_len);
+	if (priv->chip_type == MWL8897)
+		ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
+					  beacon->ie_wmm_ptr,
+					  beacon->ie_wmm_len);
+	/* The 88W8964 firmware cuts the RSN element from the BSS start
+	 * command of every BSS on the radio to the same length, so pass
+	 * it along with the other elements instead. Without it, the beacon
+	 * would advertise an open network, so fail rather than drop it.
+	 */
+	if (priv->chip_type == MWL8964 &&
+	    !mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
+				 beacon->ie_rsn48_ptr, beacon->ie_rsn48_len)) {
+		mutex_unlock(&priv->fwcmd_mutex);
+		wiphy_err(priv->hw->wiphy,
+			  "RSN element does not fit in the firmware limit of %zu bytes\n",
+			  sizeof(pcmd->ie_list_proprietary));
+		return -EINVAL;
 	}
+	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
+				  beacon->ie_mde_ptr, beacon->ie_mde_len);
+	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
+				  beacon->ie_vendor_ptr, beacon->ie_vendor_len);
+	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
+				  beacon->ie_neighbor_report_ptr,
+				  beacon->ie_neighbor_report_len);
+	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
+				  beacon->ie_fast_bss_transition_ptr,
+				  beacon->ie_fast_bss_transition_len);
+	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
+				  beacon->ie_measure_request_ptr,
+				  beacon->ie_measure_request_len);
+	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
+				  beacon->ie_measure_report_ptr,
+				  beacon->ie_measure_report_len);
+	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
+				  beacon->ie_erp_info_ptr,
+				  beacon->ie_erp_info_len);
+	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
+				  beacon->ie_mmie_ptr, beacon->ie_mmie_len);
 
-	memcpy(pcmd->ie_list_proprietary + ie_list_len_proprietary,
-	       beacon->ie_mde_ptr, beacon->ie_mde_len);
-	ie_list_len_proprietary += mwl_vif->beacon_info.ie_mde_len;
-
-	memcpy(pcmd->ie_list_proprietary + ie_list_len_proprietary,
-	       beacon->ie_vendor_ptr, beacon->ie_vendor_len);
-	ie_list_len_proprietary += mwl_vif->beacon_info.ie_vendor_len;
-
-
-	memcpy(pcmd->ie_list_proprietary + ie_list_len_proprietary,
-	       beacon->ie_neighbor_report_ptr, beacon->ie_neighbor_report_len);
-	ie_list_len_proprietary += mwl_vif->beacon_info.ie_neighbor_report_len;
-
-	memcpy(pcmd->ie_list_proprietary + ie_list_len_proprietary,
-	       beacon->ie_fast_bss_transition_ptr, beacon->ie_fast_bss_transition_len);
-	ie_list_len_proprietary += mwl_vif->beacon_info.ie_fast_bss_transition_len;
-
-	memcpy(pcmd->ie_list_proprietary + ie_list_len_proprietary,
-	       beacon->ie_measure_request_ptr, beacon->ie_measure_request_len);
-	ie_list_len_proprietary += mwl_vif->beacon_info.ie_measure_request_len;
-
-	memcpy(pcmd->ie_list_proprietary + ie_list_len_proprietary,
-	       beacon->ie_measure_report_ptr, beacon->ie_measure_report_len);
-	ie_list_len_proprietary += mwl_vif->beacon_info.ie_measure_report_len;
-
-	memcpy(pcmd->ie_list_proprietary + ie_list_len_proprietary,
-	       beacon->ie_erp_info_ptr, beacon->ie_erp_info_len);
-	ie_list_len_proprietary += mwl_vif->beacon_info.ie_erp_info_len;
-
-	memcpy(pcmd->ie_list_proprietary + ie_list_len_proprietary,
-	       beacon->ie_mmie_ptr, beacon->ie_mmie_len);
-	ie_list_len_proprietary += mwl_vif->beacon_info.ie_mmie_len;
+	if (!ok)
+		wiphy_warn_ratelimited(priv->hw->wiphy,
+				       "beacon elements exceed the firmware limit of %zu bytes, some were dropped\n",
+				       sizeof(pcmd->ie_list_proprietary));
 
 	pcmd->ie_list_len_proprietary = cpu_to_le16(ie_list_len_proprietary);
 
@@ -710,7 +729,8 @@ static int mwl_fwcmd_set_ap_beacon(struct mwl_priv *priv,
 	if (mwl_vif->beacon_info.ie_rsn_len > sizeof(pcmd->start_cmd.rsn_ie))
 		goto ielenerr;
 
-	if (mwl_vif->beacon_info.ie_rsn48_len >
+	if (priv->chip_type != MWL8964 &&
+	    mwl_vif->beacon_info.ie_rsn48_len >
 	    sizeof(pcmd->start_cmd.rsn48_ie))
 		goto ielenerr;
 
@@ -745,8 +765,10 @@ static int mwl_fwcmd_set_ap_beacon(struct mwl_priv *priv,
 	memcpy(&pcmd->start_cmd.rsn_ie, mwl_vif->beacon_info.ie_rsn_ptr,
 	       mwl_vif->beacon_info.ie_rsn_len);
 
-	memcpy(&pcmd->start_cmd.rsn48_ie, mwl_vif->beacon_info.ie_rsn48_ptr,
-	       mwl_vif->beacon_info.ie_rsn48_len);
+	if (priv->chip_type != MWL8964)
+		memcpy(&pcmd->start_cmd.rsn48_ie,
+		       mwl_vif->beacon_info.ie_rsn48_ptr,
+		       mwl_vif->beacon_info.ie_rsn48_len);
 
 	memcpy(pcmd->start_cmd.b_rate_set, mwl_vif->beacon_info.b_rate_set,
 	       SYSADPT_MAX_DATA_RATES_G);
@@ -3132,12 +3154,22 @@ int mwl_fwcmd_set_optimization_level(struct ieee80211_hw *hw, u8 opt_level)
 	return 0;
 }
 
-int mwl_fwcmd_set_wsc_ie(struct ieee80211_hw *hw, u8 len, u8 *data)
+int mwl_fwcmd_set_wsc_ie(struct ieee80211_hw *hw, u16 len, u8 *data)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct hostcmd_cmd_set_wsc_ie *pcmd;
 
 	pcmd = (struct hostcmd_cmd_set_wsc_ie *)&priv->pcmd_buf[0];
+
+	/* The command has room for WSC_IE_MAX_LENGTH bytes, which is all
+	 * the firmware ever received of a longer element.
+	 */
+	if (len > sizeof(pcmd->data)) {
+		wiphy_warn_ratelimited(hw->wiphy,
+				       "WSC element truncated from %u bytes\n",
+				       len);
+		len = sizeof(pcmd->data);
+	}
 
 	mutex_lock(&priv->fwcmd_mutex);
 
