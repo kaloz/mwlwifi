@@ -472,7 +472,10 @@ void pcie_tx_done_ndp(struct ieee80211_hw *hw)
 			/* Remove H/W dma header */
 			dma_data = (struct pcie_dma_data *)skb->data;
 
-			if (ieee80211_is_assoc_resp(
+			if (ieee80211_is_deauth(dma_data->wh.frame_control) ||
+			    ieee80211_is_disassoc(
+			    dma_data->wh.frame_control) ||
+			    ieee80211_is_assoc_resp(
 			    dma_data->wh.frame_control) ||
 			    ieee80211_is_reassoc_resp(
 			    dma_data->wh.frame_control)) {
@@ -603,7 +606,15 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 			}
 		}
 
-		if (ieee80211_is_assoc_resp(wh->frame_control) ||
+		/* The firmware reports no ACK status, and returns
+		 * deauth/disassoc frames only seconds after they were queued,
+		 * so report the status of a copy right away. A late deauth
+		 * status made hostapd remove a client that had reconnected in
+		 * the meantime.
+		 */
+		if (ieee80211_is_deauth(wh->frame_control) ||
+		    ieee80211_is_disassoc(wh->frame_control) ||
+		    ieee80211_is_assoc_resp(wh->frame_control) ||
 		    ieee80211_is_reassoc_resp(wh->frame_control)) {
 			struct sk_buff *ack_skb;
 			struct ieee80211_tx_info *ack_info;
