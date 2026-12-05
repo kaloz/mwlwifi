@@ -337,6 +337,7 @@ struct mwl_priv {
 	u8 bf_type;
 
 	struct thermal_cooling_device *cdev;
+	struct device *hwmon_dev;
 	u32 throttle_state;
 	u32 quiet_period;
 	int temperature;
@@ -424,6 +425,7 @@ struct mwl_vif {
 	bool is_hw_crypto_enabled;
 	/* Indicate if this is station mode */
 	struct beacon_info beacon_info;
+	u8 *beacon_data;             /* copy of the template beacon_info points into */
 	bool set_beacon;
 	int basic_rate_idx;
 	u8 broadcast_ssid;
@@ -485,6 +487,10 @@ struct mwl_sta {
 	u16 stnid;
 	u16 sta_stnid;
 	bool wds;
+	/* How the station was linked by set_sta_id(), so that removing it
+	 * clears the same slot.
+	 */
+	bool link_sta_mode;
 	bool is_mesh_node;
 	bool is_ampdu_allowed;
 	struct mwl_tx_info tx_stats[MWL_MAX_TID];

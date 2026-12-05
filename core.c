@@ -294,6 +294,12 @@ static void mwl_reg_notifier(struct wiphy *wiphy,
 	priv = hw->priv;
 
 	if (priv->forbidden_setting) {
+		/* The firmware keeps its own power table either way, but a
+		 * region code missing from regmap[] gives no country to
+		 * hint.
+		 */
+		if (!priv->fw_alpha2[0])
+			return;
 		if (!priv->regulatory_set) {
 			regulatory_hint(wiphy, priv->fw_alpha2);
 			priv->regulatory_set = true;
@@ -446,8 +452,12 @@ static void mwl_regd_init(struct mwl_priv *priv)
 	for (i = 0; i < ARRAY_SIZE(regmap); i++)
 		if (regmap[i].region_code == priv->fw_region_code) {
 			memcpy(priv->fw_alpha2, regmap[i].alpha2, 2);
-			break;
+			return;
 		}
+
+	wiphy_info(priv->hw->wiphy,
+		   "unknown firmware region code 0x%x, no regulatory hint\n",
+		   priv->fw_region_code);
 }
 
 static void mwl_set_ht_caps(struct mwl_priv *priv,
@@ -857,25 +867,32 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	spin_lock_init(&priv->stream_lock);
 	spin_lock_init(&priv->stnid_lock);
 
-	rc = mwl_thermal_register(priv);
-	if (rc) {
-		wiphy_err(hw->wiphy, "fail to register thermal framework\n");
-		goto err_thermal_register;
-	}
-
 	rc = mwl_hif_init(hw);
 	if (rc) {
 		wiphy_err(hw->wiphy, "fail to initialize host interface\n");
 		goto err_hif_init;
 	}
 
+	/* The cooling device sends firmware commands, so it can only be
+	 * registered once the host interface is up.
+	 */
+	rc = mwl_thermal_register(priv);
+	if (rc) {
+		wiphy_err(hw->wiphy, "fail to register thermal framework\n");
+		goto err_thermal_register;
+	}
+
 	SET_IEEE80211_PERM_ADDR(hw, priv->hw_data.mac_addr);
 
 	if (priv->chip_type == MWL8964) {
 		addr_num = SYSADPT_NUM_OF_AP + SYSADPT_NUM_OF_CLIENT;
-		hw->wiphy->n_addresses = addr_num;
 		hw->wiphy->addresses =
-			kzalloc(addr_num * sizeof(*mac_addr), GFP_KERNEL);
+			kcalloc(addr_num, sizeof(*mac_addr), GFP_KERNEL);
+		if (!hw->wiphy->addresses) {
+			rc = -ENOMEM;
+			goto err_addresses;
+		}
+		hw->wiphy->n_addresses = addr_num;
 
 		mac_addr = &hw->wiphy->addresses[0];
 		ether_addr_copy(mac_addr->addr, priv->hw_data.mac_addr);
@@ -979,13 +996,17 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	priv->jiffies_ampdu = jiffies;
 	return rc;
 
-err_register_hw:
 err_register_irq:
-	mwl_hif_deinit(hw);
-
-err_hif_init:
+	ieee80211_unregister_hw(hw);
+err_register_hw:
+	kfree(hw->wiphy->addresses);
+	hw->wiphy->addresses = NULL;
+	hw->wiphy->n_addresses = 0;
+err_addresses:
+	mwl_thermal_unregister(priv);
 err_thermal_register:
-
+	mwl_hif_deinit(hw);
+err_hif_init:
 	wiphy_err(hw->wiphy, "init fail\n");
 
 	return rc;
@@ -1002,9 +1023,9 @@ static void mwl_wl_deinit(struct mwl_priv *priv)
 		priv->irq = -1;
 	}
 
-	if (priv->chip_type == MWL8964)
-		kfree(hw->wiphy->addresses);
 	ieee80211_unregister_hw(hw);
+	kfree(hw->wiphy->addresses);
+	hw->wiphy->addresses = NULL;
 	mwl_thermal_unregister(priv);
 	cancel_work_sync(&priv->chnl_switch_handle);
 	cancel_work_sync(&priv->account_handle);

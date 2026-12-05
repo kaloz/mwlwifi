@@ -182,6 +182,7 @@ static int mwl_mac80211_add_interface(struct ieee80211_hw *hw,
 	struct mwl_vif *mwl_vif;
 	u32 macids_supported;
 	int macid;
+	int rc;
 
 	if (vif->type == NL80211_IFTYPE_MONITOR)
 		priv->rx_decrypt = true;
@@ -211,6 +212,8 @@ static int mwl_mac80211_add_interface(struct ieee80211_hw *hw,
 
 	/* Setup driver private area. */
 	mwl_vif = mwl_dev_get_vif(vif);
+	/* Still set if this is a re-add during hardware restart */
+	kfree(mwl_vif->beacon_data);
 	memset(mwl_vif, 0, sizeof(*mwl_vif));
 	mwl_vif->type = vif->type;
 	mwl_vif->macid = macid;
@@ -221,25 +224,43 @@ static int mwl_mac80211_add_interface(struct ieee80211_hw *hw,
 	mwl_vif->basic_rate_idx = 0;
 	mwl_vif->broadcast_ssid = 0xFF;
 
+	/* The commands fail only if the firmware doesn't answer. Don't
+	 * bring up an interface it doesn't know about.
+	 */
 	switch (vif->type) {
 	case NL80211_IFTYPE_AP:
 		ether_addr_copy(mwl_vif->bssid, vif->addr);
-		mwl_fwcmd_set_new_stn_add_self(hw, vif);
+		rc = mwl_fwcmd_set_new_stn_add_self(hw, vif);
+		if (rc)
+			return rc;
 		if (priv->chip_type == MWL8964) {
 			/* allow firmware to really set channel */
-			mwl_fwcmd_bss_start(hw, vif, true);
-			mwl_fwcmd_bss_start(hw, vif, false);
+			rc = mwl_fwcmd_bss_start(hw, vif, true);
+			if (!rc)
+				rc = mwl_fwcmd_bss_start(hw, vif, false);
+			if (rc) {
+				mwl_fwcmd_set_new_stn_del(hw, vif, vif->addr);
+				return rc;
+			}
 		}
 		break;
 	case NL80211_IFTYPE_MESH_POINT:
 		ether_addr_copy(mwl_vif->bssid, vif->addr);
-		mwl_fwcmd_set_new_stn_add_self(hw, vif);
+		rc = mwl_fwcmd_set_new_stn_add_self(hw, vif);
+		if (rc)
+			return rc;
 		break;
 	case NL80211_IFTYPE_STATION:
 		ether_addr_copy(mwl_vif->sta_mac, vif->addr);
-		mwl_fwcmd_bss_start(hw, vif, true);
-		mwl_fwcmd_set_infra_mode(hw, vif);
-		mwl_fwcmd_set_mac_addr_client(hw, vif, vif->addr);
+		rc = mwl_fwcmd_bss_start(hw, vif, true);
+		if (!rc)
+			rc = mwl_fwcmd_set_infra_mode(hw, vif);
+		if (!rc)
+			rc = mwl_fwcmd_set_mac_addr_client(hw, vif, vif->addr);
+		if (rc) {
+			mwl_fwcmd_remove_mac_addr(hw, vif, vif->addr);
+			return rc;
+		}
 		break;
 	default:
 		return -EINVAL;
@@ -286,6 +307,9 @@ static void mwl_mac80211_remove_vif(struct mwl_priv *priv,
 	spin_lock_bh(&priv->vif_lock);
 	list_del(&mwl_vif->list);
 	spin_unlock_bh(&priv->vif_lock);
+
+	kfree(mwl_vif->beacon_data);
+	mwl_vif->beacon_data = NULL;
 }
 
 static void mwl_mac80211_remove_interface(struct ieee80211_hw *hw,
@@ -665,10 +689,9 @@ static int mwl_mac80211_sta_add(struct ieee80211_hw *hw,
 	} else
 		rc = mwl_fwcmd_set_new_stn_add(hw, vif, sta);
 
-	if ((vif->type == NL80211_IFTYPE_STATION) && !use_4addr)
-		mwl_hif_set_sta_id(hw, sta, true, true);
-	else
-		mwl_hif_set_sta_id(hw, sta, false, true);
+	sta_info->link_sta_mode = (vif->type == NL80211_IFTYPE_STATION) &&
+				  !use_4addr;
+	mwl_hif_set_sta_id(hw, sta, sta_info->link_sta_mode, true);
 
 	for (i = 0; i < NUM_WEP_KEYS; i++) {
 		key = (struct ieee80211_key_conf *)mwl_vif->wep_key_conf[i].key;
@@ -696,10 +719,7 @@ static int mwl_mac80211_sta_remove(struct ieee80211_hw *hw,
 
 	rc = mwl_fwcmd_set_new_stn_del(hw, vif, sta->addr);
 
-	if (vif->type == NL80211_IFTYPE_STATION)
-		mwl_hif_set_sta_id(hw, sta, true, false);
-	else
-		mwl_hif_set_sta_id(hw, sta, false, false);
+	mwl_hif_set_sta_id(hw, sta, sta_info->link_sta_mode, false);
 
 	if (priv->chip_type != MWL8964)
 		utils_free_stnid(priv, sta_info->stnid);
@@ -887,10 +907,14 @@ static int mwl_mac80211_ampdu_action(struct ieee80211_hw *hw,
 			}
 
 			mwl_fwcmd_remove_stream(hw, stream);
-			ieee80211_stop_tx_ba_cb_irqsafe(vif, addr, tid);
-		} else {
-			rc = -EPERM;
 		}
+
+		/* Stopping must not fail. Only STOP_CONT waits for the
+		 * callback: for the FLUSH actions mac80211 tears the
+		 * session down itself.
+		 */
+		if (action == IEEE80211_AMPDU_TX_STOP_CONT)
+			ieee80211_stop_tx_ba_cb_irqsafe(vif, addr, tid);
 		break;
 	case IEEE80211_AMPDU_TX_OPERATIONAL:
 		if (stream) {

@@ -989,17 +989,27 @@ static inline void pcie_rx_prepare_status(struct mwl_priv *priv, u16 format,
 	}
 }
 
-static inline void pcie_rx_remove_dma_header(struct sk_buff *skb, __le16 qos)
+/* Returns false if the header doesn't fit in the DMA header, e.g. one
+ * with an HT Control field; the caller drops the frame.
+ */
+static inline bool pcie_rx_remove_dma_header(struct sk_buff *skb, __le16 qos)
 {
 	struct pcie_dma_data *dma_data;
+	__le16 fc;
 	int hdrlen;
 
 	dma_data = (struct pcie_dma_data *)skb->data;
-	hdrlen = ieee80211_hdrlen(dma_data->wh.frame_control);
+	fc = dma_data->wh.frame_control;
+	/* The DMA header has no room for an HT Control field. */
+	if (unlikely(ieee80211_has_order(fc) &&
+		     (ieee80211_is_data_qos(fc) || ieee80211_is_mgmt(fc))))
+		return false;
+
+	hdrlen = ieee80211_hdrlen(fc);
 
 	if (hdrlen != sizeof(dma_data->wh)) {
 		/* Adding qos to a nullfunc frame causes problems. */
-		if (ieee80211_is_data_qos(dma_data->wh.frame_control)) {
+		if (ieee80211_is_data_qos(fc)) {
 			memmove(dma_data->data - hdrlen,
 				&dma_data->wh, hdrlen - IEEE80211_QOS_CTL_LEN);
 			*((__le16 *)(dma_data->data - IEEE80211_QOS_CTL_LEN)) = qos;
@@ -1010,6 +1020,8 @@ static inline void pcie_rx_remove_dma_header(struct sk_buff *skb, __le16 qos)
 
 	if (hdrlen != sizeof(*dma_data))
 		skb_pull(skb, sizeof(*dma_data) - hdrlen);
+
+	return true;
 }
 
 static inline void pcie_mask_int(struct pcie_priv *pcie_priv,

@@ -252,7 +252,7 @@ static inline int pcie_rx_process_amsdu(struct mwl_priv *priv,
 	u8 *data;
 	u16 frame_len;
 	struct sk_buff *newskb;
-	int work_done;
+	int work_done = 0;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 
 	wh = (struct ieee80211_hdr *)skb->data;
@@ -464,7 +464,11 @@ int pcie_8997_poll_napi(struct napi_struct *napi, int budget)
 		}
 
 		skb_put(prx_skb, pkt_len);
-		pcie_rx_remove_dma_header(prx_skb, curr_hndl->pdesc->qos_ctrl);
+		if (unlikely(!pcie_rx_remove_dma_header(prx_skb,
+						curr_hndl->pdesc->qos_ctrl))) {
+			dev_kfree_skb_any(prx_skb);
+			goto out;
+		}
 
 		wh = (struct ieee80211_hdr *)prx_skb->data;
 
