@@ -41,6 +41,7 @@
 #define TX_CTRL_TYPE_DATA       BIT(0)
 #define TX_CTRL_EAPOL           BIT(1)
 #define TX_CTRL_TCP_ACK         BIT(2)
+#define TX_CTRL_STATUS_SENT     BIT(3)
 
 /* Transmission information to transmit a socket buffer.
  */
@@ -472,10 +473,7 @@ void pcie_tx_done_ndp(struct ieee80211_hw *hw)
 			/* Remove H/W dma header */
 			dma_data = (struct pcie_dma_data *)skb->data;
 
-			if (ieee80211_is_assoc_resp(
-			    dma_data->wh.frame_control) ||
-			    ieee80211_is_reassoc_resp(
-			    dma_data->wh.frame_control)) {
+			if (tx_ctrl->flags & TX_CTRL_STATUS_SENT) {
 				dev_kfree_skb_any(skb);
 				goto bypass_ack;
 			}
@@ -528,6 +526,7 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 	struct ieee80211_mgmt *mgmt;
 	bool eapol_frame = false;
 	bool start_ba_session = false;
+	bool status_sent = false;
 	struct pcie_tx_ctrl_ndp *tx_ctrl;
 
 	tx_info = IEEE80211_SKB_CB(skb);
@@ -599,15 +598,26 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 			}
 		}
 
-		if (ieee80211_is_assoc_resp(wh->frame_control) ||
+		/* The firmware reports no ACK status, and returns
+		 * deauth/disassoc frames only seconds after they were queued,
+		 * so report the status of a copy right away. A late deauth
+		 * status made hostapd remove a client that had reconnected in
+		 * the meantime.
+		 */
+		if (ieee80211_is_deauth(wh->frame_control) ||
+		    ieee80211_is_disassoc(wh->frame_control) ||
+		    ieee80211_is_assoc_resp(wh->frame_control) ||
 		    ieee80211_is_reassoc_resp(wh->frame_control)) {
 			struct sk_buff *ack_skb;
 			struct ieee80211_tx_info *ack_info;
 
 			ack_skb = skb_copy(skb, GFP_ATOMIC);
-			ack_info = IEEE80211_SKB_CB(ack_skb);
-			pcie_tx_prepare_info(priv, 0, ack_info);
-			ieee80211_tx_status_skb(hw, ack_skb);
+			if (ack_skb) {
+				ack_info = IEEE80211_SKB_CB(ack_skb);
+				pcie_tx_prepare_info(priv, 0, ack_info);
+				ieee80211_tx_status_skb(hw, ack_skb);
+				status_sent = true;
+			}
 		}
 
 		pcie_tx_encapsulate_frame(priv, skb, k_conf);
@@ -685,6 +695,8 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 		tx_ctrl->flags |= TX_CTRL_TYPE_DATA;
 	if (eapol_frame)
 		tx_ctrl->flags |= TX_CTRL_EAPOL;
+	if (status_sent)
+		tx_ctrl->flags |= TX_CTRL_STATUS_SENT;
 	/* With a rate, the status is reported as soon as the frame goes to
 	 * the firmware, which only reports completions 64 at a time. Do
 	 * that for null-data frames too: hostapd polls idle stations with
