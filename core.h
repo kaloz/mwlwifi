@@ -268,9 +268,11 @@ struct mwl_priv {
 
 	/* keep survey information */
 	bool sw_scanning;
-	int survey_info_idx;
+	/* One entry per channel visited, kept across scans. */
+	int survey_num;
 	struct mwl_survey_info survey_info[SYSADPT_MAX_NUM_CHANNELS];
-	struct mwl_survey_info cur_survey_info;
+	/* Channel the survey counters are counting for. */
+	struct ieee80211_channel *survey_chan;
 
 	s8 noise;                    /* Most recently reported noise in dBm */
 

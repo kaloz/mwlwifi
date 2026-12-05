@@ -505,8 +505,15 @@ static void mwl_mac80211_bss_info_changed_ap(struct ieee80211_hw *hw,
 		}
 	}
 
-	if (changed & BSS_CHANGED_BEACON_ENABLED)
+	if (changed & BSS_CHANGED_BEACON_ENABLED) {
 		mwl_fwcmd_bss_start(hw, vif, info->enable_beacon);
+		/* The AP can be stopped and started again with another
+		 * configuration on the same interface, as OpenWrt's
+		 * "wifi reload" does. Give the firmware the new beacon then.
+		 */
+		if (!info->enable_beacon)
+			mwl_vif->set_beacon = false;
+	}
 }
 
 static void mwl_mac80211_bss_info_changed(struct ieee80211_hw *hw,
@@ -775,22 +782,24 @@ static int mwl_mac80211_get_survey(struct ieee80211_hw *hw,
 	struct mwl_priv *priv = hw->priv;
 	struct mwl_survey_info *survey_info;
 
-	if (priv->survey_info_idx) {
-		if (idx >= priv->survey_info_idx) {
-			priv->survey_info_idx = 0;
-			return -ENOENT;
-		}
-		survey_info = &priv->survey_info[idx];
-	} else {
-		if (idx != 0)
-			return -ENOENT;
-		mwl_fwcmd_get_survey(hw, 0);
-		survey_info = &priv->cur_survey_info;
-		if (!(hw->conf.flags & IEEE80211_CONF_OFFCHANNEL))
-			survey->filled |= SURVEY_INFO_IN_USE;
-	}
+	/* cfg80211 passes an uninitialized struct; stack garbage in
+	 * filled would make it report fields that were never set.
+	 */
+	memset(survey, 0, sizeof(*survey));
 
-	survey->channel = &survey_info->channel;
+	/* Bring the channel the radio is on up to date once per dump. */
+	if (!idx)
+		mwl_fwcmd_update_survey(hw);
+
+	if (idx >= priv->survey_num)
+		return -ENOENT;
+
+	survey_info = &priv->survey_info[idx];
+	if (survey_info->channel == hw->conf.chandef.chan &&
+	    !(hw->conf.flags & IEEE80211_CONF_OFFCHANNEL))
+		survey->filled |= SURVEY_INFO_IN_USE;
+
+	survey->channel = survey_info->channel;
 	survey->filled |= survey_info->filled;
 	survey->time = survey_info->time_period;
 	survey->time_busy = survey_info->time_busy;
@@ -864,7 +873,10 @@ static int mwl_mac80211_ampdu_action(struct ieee80211_hw *hw,
 			break;
 		}
 
-		if (!stream) {
+		/* The 88W8964 looks up a fixed slot, which is unused if the
+		 * driver didn't start this session itself.
+		 */
+		if (!stream || stream->state == AMPDU_NO_STREAM) {
 			stream = mwl_fwcmd_add_stream(hw, sta, tid);
 			if (!stream) {
 				wiphy_warn(hw->wiphy, "no stream found\n");
@@ -977,7 +989,6 @@ static void mwl_mac80211_sw_scan_start(struct ieee80211_hw *hw,
 	struct mwl_priv *priv = hw->priv;
 
 	priv->sw_scanning = true;
-	priv->survey_info_idx = 0;
 }
 
 static void mwl_mac80211_sw_scan_complete(struct ieee80211_hw *hw,

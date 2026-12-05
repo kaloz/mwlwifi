@@ -798,6 +798,7 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	u16 addr_num;
 	struct mac_address *mac_addr;
 	u8 last_nibble;
+	bool count_up;
 
 	hw->extra_tx_headroom = mwl_hif_get_tx_head_room(hw);
 	hw->queues = SYSADPT_TX_WMM_QUEUES;
@@ -897,18 +898,19 @@ static int mwl_wl_init(struct mwl_priv *priv)
 		mac_addr = &hw->wiphy->addresses[0];
 		ether_addr_copy(mac_addr->addr, priv->hw_data.mac_addr);
 		last_nibble = mac_addr->addr[5] & 0x0F;
+		/* Boards give the radios consecutive addresses, so have one
+		 * count up and the other down from theirs. Decide by the
+		 * address, not by the wiphy name, which changes when the
+		 * module is reloaded.
+		 */
+		count_up = !(mac_addr->addr[5] & 1);
 		for (addr_num = 0; addr_num < SYSADPT_NUM_OF_AP; addr_num++) {
 			mac_addr = &hw->wiphy->addresses[addr_num + 1];
 			ether_addr_copy(mac_addr->addr, priv->hw_data.mac_addr);
-			if (!strcmp(wiphy_name(hw->wiphy), "phy0")) {
-				last_nibble++;
-				if (last_nibble == 0x10)
-					last_nibble = 0;
-			} else {
-				last_nibble--;
-				if (last_nibble == 0xFF)
-					last_nibble = 0x0F;
-			}
+			if (count_up)
+				last_nibble = (last_nibble + 1) & 0x0F;
+			else
+				last_nibble = (last_nibble - 1) & 0x0F;
 			mac_addr->addr[5] =
 				(mac_addr->addr[5] & 0xF0) | last_nibble;
 			mac_addr->addr[0] |= 0x2;
@@ -971,12 +973,11 @@ static int mwl_wl_init(struct mwl_priv *priv)
 
 	vendor_cmd_register(hw->wiphy);
 
-	rc = ieee80211_register_hw(hw);
-	if (rc) {
-		wiphy_err(hw->wiphy, "fail to register device\n");
-		goto err_register_hw;
-	}
-
+	/* Install the handler before mac80211 can call start(), which
+	 * unmasks the device's interrupts: when the module loads after
+	 * userspace is up, an interface can come up right away. The
+	 * firmware download left them all masked.
+	 */
 	priv->irq = mwl_hif_get_irq_num(hw);
 	rc = request_irq(priv->irq, mwl_isr, IRQF_SHARED,
 			 mwl_hif_get_driver_name(hw), hw);
@@ -985,6 +986,16 @@ static int mwl_wl_init(struct mwl_priv *priv)
 		wiphy_err(hw->wiphy, "fail to register IRQ handler\n");
 		goto err_register_irq;
 	}
+
+	rc = ieee80211_register_hw(hw);
+	if (rc) {
+		wiphy_err(hw->wiphy, "fail to register device\n");
+		goto err_register_hw;
+	}
+
+	/* timer_routine() queues work on mac80211's workqueue, which
+	 * ieee80211_register_hw() creates.
+	 */
 #ifdef timer_setup
 	timer_setup(&priv->period_timer, timer_routine, 0);
 #else
@@ -996,9 +1007,10 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	priv->jiffies_ampdu = jiffies;
 	return rc;
 
-err_register_irq:
-	ieee80211_unregister_hw(hw);
 err_register_hw:
+	free_irq(priv->irq, hw);
+	priv->irq = -1;
+err_register_irq:
 	kfree(hw->wiphy->addresses);
 	hw->wiphy->addresses = NULL;
 	hw->wiphy->n_addresses = 0;
@@ -1018,12 +1030,14 @@ static void mwl_wl_deinit(struct mwl_priv *priv)
 
 	del_timer_sync(&priv->period_timer);
 
+	/* Unregistering stops the interfaces, which masks the device's
+	 * interrupts; only then can the handler go.
+	 */
+	ieee80211_unregister_hw(hw);
 	if (priv->irq != -1) {
 		free_irq(priv->irq, hw);
 		priv->irq = -1;
 	}
-
-	ieee80211_unregister_hw(hw);
 	kfree(hw->wiphy->addresses);
 	hw->wiphy->addresses = NULL;
 	mwl_thermal_unregister(priv);

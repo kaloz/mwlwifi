@@ -541,7 +541,7 @@ static irqreturn_t pcie_isr_8864(struct ieee80211_hw *hw)
 		if (int_status & MACREG_A2HRIC_BIT_CHAN_SWITCH)
 			ieee80211_queue_work(hw, &priv->chnl_switch_handle);
 
-		if (int_status & MACREG_A2HRIC_BIT_TX_WATCHDOG)
+		if (int_status & MACREG_A2HRIC_BA_WATCHDOG)
 			ieee80211_queue_work(hw, &priv->watchdog_ba_handle);
 	}
 
@@ -681,14 +681,35 @@ static void pcie_get_survey(struct ieee80211_hw *hw,
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 
+	u32 period, busy, tx;
+
+	if (priv->chip_type == MWL8964) {
+		/* The firmware reads four words from the address. Read the
+		 * three counters in one command: reading MCU_CCA_CNT by itself
+		 * also reads (and clears) MCU_TXPE_CNT and MCU_LAST_READ.
+		 */
+		u32 val[4] = {};
+
+		if (mwl_fwcmd_get_addr_value(hw, 0x8000a000 + MCU_CCA_CNT,
+					     ARRAY_SIZE(val), val, 0))
+			return;
+		busy = val[0];
+		tx = val[1];
+		period = val[2];
+	} else {
+		period = pcie_read_mac_reg(pcie_priv, MCU_LAST_READ);
+		busy = pcie_read_mac_reg(pcie_priv, MCU_CCA_CNT);
+		tx = pcie_read_mac_reg(pcie_priv, MCU_TXPE_CNT);
+	}
+
 	survey_info->filled = SURVEY_INFO_TIME |
 			      SURVEY_INFO_TIME_BUSY |
 			      SURVEY_INFO_TIME_TX |
 			      SURVEY_INFO_TIME_RX |
 			      SURVEY_INFO_NOISE_DBM;
-	survey_info->time_period += pcie_read_mac_reg(pcie_priv, MCU_LAST_READ);
-	survey_info->time_busy += pcie_read_mac_reg(pcie_priv, MCU_CCA_CNT);
-	survey_info->time_tx += pcie_read_mac_reg(pcie_priv, MCU_TXPE_CNT);
+	survey_info->time_period += period;
+	survey_info->time_busy += busy;
+	survey_info->time_tx += tx;
 	survey_info->time_rx += pcie_read_mac_reg(pcie_priv, BBU_RXRDY_CNT_REG);
 	survey_info->noise = priv->noise;
 }
@@ -1147,6 +1168,10 @@ static void pcie_tx_account(struct mwl_priv *priv,
 	if (!tx_hist || (type >= SU_MU_TYPE_CNT))
 		return;
 
+	if ((type == SU_MIMO) && (index >= MAX_SUPPORTED_RATES) &&
+	    (index != 0xFF))
+		return;
+
 	format = rate_info & MWL_TX_RATE_FORMAT_MASK;
 	bw = (rate_info & MWL_TX_RATE_BANDWIDTH_MASK) >>
 		MWL_TX_RATE_BANDWIDTH_SHIFT;
@@ -1162,7 +1187,8 @@ static void pcie_tx_account(struct mwl_priv *priv,
 		if (type == MU_MIMO) {
 			rate_ac = mcs & 0xf;
 			nss = mcs >> 4;
-			if (nss < (QS_NUM_SUPPORTED_11AC_NSS - 1)) {
+			if (nss < (QS_NUM_SUPPORTED_11AC_NSS - 1) &&
+			    rate_ac < QS_NUM_SUPPORTED_11AC_MCS) {
 				tx_hist_data =
 					&tx_hist->mu_rate[nss][bw][gi][rate_ac];
 				tx_hist_data->rateinfo = rate_info;
@@ -1186,7 +1212,8 @@ static void pcie_tx_account(struct mwl_priv *priv,
 		if (type == MU_MIMO) {
 			rate_ac = mcs & 0xf;
 			nss = mcs >> 4;
-			if (nss < (QS_NUM_SUPPORTED_11AC_NSS - 1)) {
+			if (nss < (QS_NUM_SUPPORTED_11AC_NSS - 1) &&
+			    rate_ac < QS_NUM_SUPPORTED_11AC_MCS) {
 				tx_hist_data =
 					&tx_hist->mu_rate[nss][bw][gi][rate_ac];
 				tx_hist_data->rateinfo = rate_info;
@@ -1341,7 +1368,8 @@ static void pcie_tx_per(struct mwl_priv *priv, struct mwl_sta *sta_info,
 		if (type == MU_MIMO) {
 			rate_ac = mcs & 0xf;
 			nss = mcs >> 4;
-			if (nss < (QS_NUM_SUPPORTED_11AC_NSS - 1)) {
+			if (nss < (QS_NUM_SUPPORTED_11AC_NSS - 1) &&
+			    rate_ac < QS_NUM_SUPPORTED_11AC_MCS) {
 				tx_hist_data =
 					&tx_hist->mu_rate[nss][bw][gi][rate_ac];
 				tx_hist_data->rateinfo = rate_info;
@@ -1362,7 +1390,8 @@ static void pcie_tx_per(struct mwl_priv *priv, struct mwl_sta *sta_info,
 		if (type == MU_MIMO) {
 			rate_ac = mcs & 0xf;
 			nss = mcs >> 4;
-			if (nss < (QS_NUM_SUPPORTED_11AC_NSS - 1)) {
+			if (nss < (QS_NUM_SUPPORTED_11AC_NSS - 1) &&
+			    rate_ac < QS_NUM_SUPPORTED_11AC_MCS) {
 				tx_hist_data =
 					&tx_hist->mu_rate[nss][bw][gi][rate_ac];
 				tx_hist_data->rateinfo = rate_info;

@@ -472,7 +472,10 @@ void pcie_tx_done_ndp(struct ieee80211_hw *hw)
 			/* Remove H/W dma header */
 			dma_data = (struct pcie_dma_data *)skb->data;
 
-			if (ieee80211_is_assoc_resp(
+			if (ieee80211_is_deauth(dma_data->wh.frame_control) ||
+			    ieee80211_is_disassoc(
+			    dma_data->wh.frame_control) ||
+			    ieee80211_is_assoc_resp(
 			    dma_data->wh.frame_control) ||
 			    ieee80211_is_reassoc_resp(
 			    dma_data->wh.frame_control)) {
@@ -532,7 +535,8 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 
 	tx_info = IEEE80211_SKB_CB(skb);
 	k_conf = tx_info->control.hw_key;
-	mwl_vif = mwl_dev_get_vif(tx_info->control.vif);
+	mwl_vif = tx_info->control.vif ?
+		  mwl_dev_get_vif(tx_info->control.vif) : NULL;
 	index = skb_get_queue_mapping(skb);
 	sta = control->sta;
 	sta_info = sta ? mwl_dev_get_sta(sta) : NULL;
@@ -554,6 +558,15 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 		mgmt = (struct ieee80211_mgmt *)skb->data;
 	}
 
+	/* The firmware builds the header of data frames itself, from the
+	 * queue they're sent on, so an injected data frame without a vif
+	 * can't be sent as it is.
+	 */
+	if (!mwl_vif && !mgmtframe) {
+		ieee80211_free_txskb(hw, skb);
+		return;
+	}
+
 	if (mgmtframe) {
 		u16 capab;
 
@@ -571,7 +584,7 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 			tx_que_priority = PROBE_RESPONSE_TXQNUM;
 		else {
 			if ((
-			    (mwl_vif->macid == SYSADPT_NUM_OF_AP) &&
+			    mwl_vif && (mwl_vif->macid == SYSADPT_NUM_OF_AP) &&
 			    (!ieee80211_has_protected(wh->frame_control) ||
 			    (ieee80211_has_protected(wh->frame_control) &&
 			    ieee80211_is_auth(wh->frame_control)))
@@ -593,7 +606,15 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 			}
 		}
 
-		if (ieee80211_is_assoc_resp(wh->frame_control) ||
+		/* The firmware reports no ACK status, and returns
+		 * deauth/disassoc frames only seconds after they were queued,
+		 * so report the status of a copy right away. A late deauth
+		 * status made hostapd remove a client that had reconnected in
+		 * the meantime.
+		 */
+		if (ieee80211_is_deauth(wh->frame_control) ||
+		    ieee80211_is_disassoc(wh->frame_control) ||
+		    ieee80211_is_assoc_resp(wh->frame_control) ||
 		    ieee80211_is_reassoc_resp(wh->frame_control)) {
 			struct sk_buff *ack_skb;
 			struct ieee80211_tx_info *ack_info;
@@ -636,7 +657,13 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 
 			tx_que_priority = mwl_vif->macid * SYSADPT_MAX_TID;
 
-			if (da[ETH_ALEN - 1] == 0xff)
+			/* The firmware puts the queue's TID in the TKIP Michael
+			 * MIC header, but sends group frames without a QoS
+			 * header, so receivers check the MIC with priority 0.
+			 * Keep TKIP broadcast on the TID 0 queue.
+			 */
+			if (da[ETH_ALEN - 1] == 0xff &&
+			    !(k_conf && k_conf->cipher == WLAN_CIPHER_SUITE_TKIP))
 				tx_que_priority += 7;
 
 			if (ieee80211_has_a4(wh->frame_control)) {
@@ -673,10 +700,12 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 		tx_ctrl->flags |= TX_CTRL_TYPE_DATA;
 	if (eapol_frame)
 		tx_ctrl->flags |= TX_CTRL_EAPOL;
+	/* With a rate, the status is reported as soon as the frame goes to
+	 * the firmware, which only reports completions 64 at a time. Do
+	 * that for null-data frames too: hostapd polls idle stations with
+	 * them and disconnects a station whose poll gets no status.
+	 */
 	tx_ctrl->rate = sta ? sta_info->tx_rate_info : 0;
-	if (ieee80211_is_nullfunc(wh->frame_control) ||
-	    ieee80211_is_qos_nullfunc(wh->frame_control))
-		tx_ctrl->rate = 0;
 	pcie_tx_check_tcp_ack(skb, tx_ctrl);
 
 	if (skb_queue_len(&pcie_priv->txq[index]) > pcie_priv->txq_limit)
