@@ -22,6 +22,9 @@
 #include <net/ip.h>
 #include <net/udp.h>
 #include <net/icmp.h>
+#include <linux/bitfield.h>
+#include <linux/ieee80211.h>
+#include <linux/unaligned.h>
 
 /* DHCP message types */
 #define DHCPDISCOVER    1
@@ -44,6 +47,23 @@ static inline bool utils_is_crypted(struct ieee80211_hdr *wh)
 	return true;
 }
 
+
+/* TID of an ADDBA request, or -1 for any other frame. The fixed fields
+ * are read from the frame bytes (category, action code, dialog token,
+ * capability) rather than through struct ieee80211_mgmt, whose layout of
+ * them differs between the mac80211 versions the driver builds against.
+ */
+static inline int utils_addba_req_tid(const struct ieee80211_mgmt *mgmt)
+{
+	const u8 *act = &mgmt->u.action.category;
+
+	if (!ieee80211_is_action(mgmt->frame_control) ||
+	    act[0] != WLAN_CATEGORY_BACK || act[1] != WLAN_ACTION_ADDBA_REQ)
+		return -1;
+
+	return FIELD_GET(IEEE80211_ADDBA_PARAM_TID_MASK,
+			 get_unaligned_le16(act + 3));
+}
 
 static inline int utils_tid_to_ac(u8 tid)
 {
