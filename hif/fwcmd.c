@@ -610,6 +610,15 @@ static bool mwl_fwcmd_append_ie(struct hostcmd_cmd_set_ies *pcmd, u16 *len,
 	return true;
 }
 
+/* The 88W8864 and 88W8964 firmware cut the RSN element from the BSS
+ * start command of every BSS on the radio to the same length, so pass
+ * it along with the other elements in SET_IES instead.
+ */
+static bool mwl_fwcmd_rsn_in_set_ies(struct mwl_priv *priv)
+{
+	return priv->chip_type == MWL8864 || priv->chip_type == MWL8964;
+}
+
 static int mwl_fwcmd_set_ies(struct mwl_priv *priv, struct mwl_vif *mwl_vif)
 {
 	struct hostcmd_cmd_set_ies *pcmd;
@@ -652,12 +661,10 @@ static int mwl_fwcmd_set_ies(struct mwl_priv *priv, struct mwl_vif *mwl_vif)
 		ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
 					  beacon->ie_wmm_ptr,
 					  beacon->ie_wmm_len);
-	/* The 88W8964 firmware cuts the RSN element from the BSS start
-	 * command of every BSS on the radio to the same length, so pass
-	 * it along with the other elements instead. Without it, the beacon
-	 * would advertise an open network, so fail rather than drop it.
+	/* Without the RSN element, the beacon would advertise an open
+	 * network, so fail rather than drop it.
 	 */
-	if (priv->chip_type == MWL8964 &&
+	if (mwl_fwcmd_rsn_in_set_ies(priv) &&
 	    !mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
 				 beacon->ie_rsn48_ptr, beacon->ie_rsn48_len)) {
 		mutex_unlock(&priv->fwcmd_mutex);
@@ -729,7 +736,7 @@ static int mwl_fwcmd_set_ap_beacon(struct mwl_priv *priv,
 	if (mwl_vif->beacon_info.ie_rsn_len > sizeof(pcmd->start_cmd.rsn_ie))
 		goto ielenerr;
 
-	if (priv->chip_type != MWL8964 &&
+	if (!mwl_fwcmd_rsn_in_set_ies(priv) &&
 	    mwl_vif->beacon_info.ie_rsn48_len >
 	    sizeof(pcmd->start_cmd.rsn48_ie))
 		goto ielenerr;
@@ -765,7 +772,7 @@ static int mwl_fwcmd_set_ap_beacon(struct mwl_priv *priv,
 	memcpy(&pcmd->start_cmd.rsn_ie, mwl_vif->beacon_info.ie_rsn_ptr,
 	       mwl_vif->beacon_info.ie_rsn_len);
 
-	if (priv->chip_type != MWL8964)
+	if (!mwl_fwcmd_rsn_in_set_ies(priv))
 		memcpy(&pcmd->start_cmd.rsn48_ie,
 		       mwl_vif->beacon_info.ie_rsn48_ptr,
 		       mwl_vif->beacon_info.ie_rsn48_len);
