@@ -21,6 +21,8 @@
 #include <linux/interrupt.h>
 #include <linux/firmware.h>
 #include <linux/of.h>
+#include <linux/workqueue.h>
+#include <linux/hrtimer.h>
 #include <net/mac80211.h>
 
 #include "hif/hif.h"
@@ -175,6 +177,18 @@ struct mwl_tx_pwr_tbl {
 	bool cdd;
 };
 
+/* release number reported by the open-source 88W8864 firmware (7.2.240.x) */
+#define MWL_OPEN_FW_RELEASE	0x0702f000
+#define MWL_OPEN_FW_MASK	0xfffff000
+/* First open firmware release with everything the driver relies on: the
+ * per-frame TX status report (7.2.240.2), 802.11s mesh with 4-address data
+ * (.5), the RX decryption flag in the descriptor (.8), a key slot per mesh
+ * peer group key (.10), the CCMP header of decrypted frames for the replay
+ * check by mac80211 (.12) and the station rate block update 0x11F0 for iw
+ * set bitrates (.14).  The client power save and the beacons go to mac80211.
+ */
+#define MWL_OPEN_FW_MIN		14
+
 struct mwl_hw_data {
 	u32 fw_release_num;          /* MajNbr:MinNbr:SubMin:PatchLevel */
 	u8 hw_version;               /* plain number indicating version */
@@ -206,6 +220,19 @@ struct txpwrlmt_cfg_data {
 	u32 len; /* Actual size of data in buf[] */
 };
 
+/* host command counts, one entry per code sent (debugfs hostcmd_stats) */
+#define MWL_HC_STATS_MAX	96
+
+struct mwl_hc_stat {
+	u16 code;
+	u16 last_err;		/* last nonzero result */
+	u32 sent;
+	u32 ok;			/* completed with result 0 */
+	u32 err;		/* completed with a nonzero result */
+	u32 timeout;
+	u32 busy;		/* not sent: a command was running */
+};
+
 struct mwl_priv {
 	struct ieee80211_hw *hw;
 	struct device *dev;
@@ -225,6 +252,7 @@ struct mwl_priv {
 
 	bool use_short_slot;
 	bool use_short_preamble;
+	int mgmt_rate;		/* management / group frame rate sent to the fw */
 
 	struct {
 		enum mwl_bus bus;
@@ -254,6 +282,7 @@ struct mwl_priv {
 	dma_addr_t pphys_cmd_buf;    /* pointer to CmdBuf (physical) */
 	bool in_send_cmd;
 	bool cmd_timeout;
+	struct mwl_hc_stat hc_stats[MWL_HC_STATS_MAX];
 	bool rmmod;
 	int heartbeat;
 	unsigned long jiffies_ampdu;
@@ -290,6 +319,15 @@ struct mwl_priv {
 		spinlock_t vif_lock;         /* for private interface info  */
 		struct list_head vif_list;   /* List of interfaces.         */
 	} ____cacheline_aligned_in_smp;
+
+	/* Hardware TSF tracking for TBTT-aligned software beacons. */
+	struct delayed_work tsf_work;
+	s64 tsf_off_us;              /* hw TSF - ktime (us)                 */
+	s64 tsf_cand_us;             /* pending offset after a large step   */
+	u64 tsf_rtt_avg_ns;          /* usual TSF read round trip (EWMA)    */
+	bool tsf_valid;
+	bool open_fw;                /* 88W8864 on the open firmware (MWL_OPEN_FW_MIN+) */
+	u32 txs_ack, txs_noack, txs_timeout, txs_report;
 
 	struct {
 		spinlock_t sta_lock;         /* for private sta info        */
@@ -428,9 +466,30 @@ struct mwl_vif {
 	struct beacon_info beacon_info;
 	u8 *beacon_data;             /* copy of the template beacon_info points into */
 	bool set_beacon;
-	int basic_rate_idx;
 	u8 broadcast_ssid;
+	/* Software (driver-side) beacon TX - see mwl_beacon_timer(). */
+	struct ieee80211_hw *hw;
+	struct hrtimer beacon_timer;
+	bool beacon_enabled;
+	u16 beacon_seqno;            /* beacons only, owned by the timer */
+	struct sk_buff_head bcq;     /* group data held until the DTIM beacon */
+	spinlock_t seqno_lock;       /* protects seqno */
+	/* iw set bitrates: mask ANDed into every peer's rate block */
+	bool rate_mask_set;
+	struct cfg80211_bitrate_mask rate_mask;
 };
+
+/* AP group-addressed data: with software beacons the driver holds it until
+ * the DTIM beacon (mwl_bcq_hold()) and sends it typed as management
+ */
+static inline bool mwl_tx_is_ap_group_data(struct ieee80211_tx_info *info,
+					   struct ieee80211_hdr *hdr)
+{
+	return info->control.vif &&
+	       info->control.vif->type == NL80211_IFTYPE_AP &&
+	       ieee80211_is_data(hdr->frame_control) &&
+	       is_multicast_ether_addr(hdr->addr1);
+}
 
 struct mwl_tx_info {
 	unsigned long start_time;
@@ -487,6 +546,8 @@ struct mwl_sta {
 	struct mwl_vif *mwl_vif;
 	u16 stnid;
 	u16 sta_stnid;
+	u16 grp_stnid;		/* mesh: station id reserved for the key slot of
+				 * the peer's group key */
 	bool wds;
 	/* How the station was linked by set_sta_id(), so that removing it
 	 * clears the same slot.

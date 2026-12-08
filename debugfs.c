@@ -399,6 +399,10 @@ err_get_hw_specs:
 	len += scnprintf(p + len, size - len, "firmware version: 0x%08x\n",
 			 priv->hw_data.fw_release_num);
 	len += scnprintf(p + len, size - len,
+			 "tx status: reports %u ack %u noack %u timeout %u\n",
+			 priv->txs_report, priv->txs_ack, priv->txs_noack,
+			 priv->txs_timeout);
+	len += scnprintf(p + len, size - len,
 			 "power table loaded from dts: %s\n",
 			 priv->forbidden_setting ? "no" : "yes");
 	len += scnprintf(p + len, size - len, "firmware region code: 0x%x\n",
@@ -973,6 +977,37 @@ static ssize_t mwl_debugfs_dump_hostcmd_write(struct file *file,
 
 err:
 	free_page(addr);
+	return ret;
+}
+
+static ssize_t mwl_debugfs_hostcmd_stats_read(struct file *file,
+					      char __user *ubuf,
+					      size_t count, loff_t *ppos)
+{
+	struct mwl_priv *priv = (struct mwl_priv *)file->private_data;
+	unsigned long page = get_zeroed_page(GFP_KERNEL);
+	char *p = (char *)page;
+	int len = 0, size = PAGE_SIZE, i;
+	ssize_t ret;
+
+	if (!p)
+		return -ENOMEM;
+
+	mutex_lock(&priv->fwcmd_mutex);
+	for (i = 0; i < MWL_HC_STATS_MAX && priv->hc_stats[i].code; i++) {
+		struct mwl_hc_stat *st = &priv->hc_stats[i];
+
+		len += scnprintf(p + len, size - len,
+				 "0x%04x %s sent %u ok %u err %u last 0x%04x timeout %u busy %u\n",
+				 st->code, mwl_fwcmd_get_cmd_string(st->code),
+				 st->sent, st->ok, st->err, st->last_err,
+				 st->timeout, st->busy);
+	}
+	mutex_unlock(&priv->fwcmd_mutex);
+
+	ret = simple_read_from_buffer(ubuf, count, ppos, p, len);
+	free_page(page);
+
 	return ret;
 }
 
@@ -2164,6 +2199,7 @@ MWLWIFI_DEBUGFS_FILE_READ_OPS(sta);
 MWLWIFI_DEBUGFS_FILE_READ_OPS(stnid);
 MWLWIFI_DEBUGFS_FILE_READ_OPS(device_pwrtbl);
 MWLWIFI_DEBUGFS_FILE_READ_OPS(txpwrlmt);
+MWLWIFI_DEBUGFS_FILE_READ_OPS(hostcmd_stats);
 MWLWIFI_DEBUGFS_FILE_OPS(ampdu);
 MWLWIFI_DEBUGFS_FILE_OPS(tx_amsdu);
 MWLWIFI_DEBUGFS_FILE_OPS(rx_decrypt);
@@ -2206,6 +2242,7 @@ void mwl_debugfs_init(struct ieee80211_hw *hw)
 	MWLWIFI_DEBUGFS_ADD_FILE(txpwrlmt);
 	MWLWIFI_DEBUGFS_ADD_FILE(tx_amsdu);
 	MWLWIFI_DEBUGFS_ADD_FILE(dump_hostcmd);
+	MWLWIFI_DEBUGFS_ADD_FILE(hostcmd_stats);
 	MWLWIFI_DEBUGFS_ADD_FILE(heartbeat);
 	MWLWIFI_DEBUGFS_ADD_FILE(dfs_test);
 	MWLWIFI_DEBUGFS_ADD_FILE(dfs_channel);
