@@ -390,24 +390,25 @@ struct beacon_info {
 	u8 *ie_erp_info_ptr;
 	u8 *ie_mmie_ptr;
 
-	u8 ie_wmm_len;
-	u8 ie_wsc_len;
-	u8 ie_rsn_len;
-	u8 ie_rsn48_len;
-	u8 ie_mde_len;
-	u8 ie_ht_len;
-	u8 ie_vht_len;
-	u8 ie_country_len;
-	u8 ie_meshid_len;
-	u8 ie_meshcfg_len;
-	u8 ie_meshchsw_len;
-	u8 ie_vendor_len;
-	u8 ie_fast_bss_transition_len;
-	u8 ie_neighbor_report_len;
-	u8 ie_measure_request_len;
-	u8 ie_measure_report_len;
-	u8 ie_erp_info_len;
-	u8 ie_mmie_len;
+	/* An element with its header can be 257 bytes long. */
+	u16 ie_wmm_len;
+	u16 ie_wsc_len;
+	u16 ie_rsn_len;
+	u16 ie_rsn48_len;
+	u16 ie_mde_len;
+	u16 ie_ht_len;
+	u16 ie_vht_len;
+	u16 ie_country_len;
+	u16 ie_meshid_len;
+	u16 ie_meshcfg_len;
+	u16 ie_meshchsw_len;
+	u16 ie_vendor_len;
+	u16 ie_fast_bss_transition_len;
+	u16 ie_neighbor_report_len;
+	u16 ie_measure_request_len;
+	u16 ie_measure_report_len;
+	u16 ie_erp_info_len;
+	u16 ie_mmie_len;
 };
 
 struct mwl_vif {
