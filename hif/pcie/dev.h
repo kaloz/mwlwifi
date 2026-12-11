@@ -315,8 +315,8 @@ struct pcie_dma_data {
 #define RATECODE_LDPC           0x0002  /* Use Low Density Parity Codes       */
 #define RATECODE_SGI            0x0001  /* Use Short Guard Interval           */
 
-#define TXRING_CTRL_LEN_SHIFT   0      /* PCIe Payload size (Starts w/ SNAP)  */
-#define TXRING_CTRL_LEN_MASK    0x3FFF /* PCIe Payload size (Starts w/ SNAP)  */
+#define TXRING_CTRL_LEN_SHIFT   0      /* PCIe Payload size                   */
+#define TXRING_CTRL_LEN_MASK    0x3FFF /* PCIe Payload size                   */
 #define TXRING_CTRL_QID_SHIFT   14     /* Queue ID (STA*UP, Mcast, MC2UC, etc)*/
 #define TXRING_CTRL_QID_MASK    0xFFF  /* Queue ID (STA*UP, Mcast, MC2UC, etc)*/
 #define TXRING_CTRL_TAG_SHIFT   26     /* Tags for special Processing         */
@@ -385,9 +385,10 @@ struct tx_ring_done {
  *
  * Fmt1 is used for fast path Data packets in the run state, where all rx
  * processing of dot11 headers is performed from radio FW. It has an AMSDU
- * centric format of DA/SA/Len followed by SNAP, with the Length in Big Endian
- * Format. In most cases conversion to Ethernet format is accomplished by
- * copying 12 bytes to drop 8 bytes in the middle.
+ * centric format of DA/SA/Len followed by LLC, with the Length in Big Endian
+ * Format. In most cases the SNAP extension is present, in which case conversion
+ * to Ethernet format is accomplished by copying 12 bytes to drop 8 bytes in the
+ * middle.
  *
  * Fmt2 is used for fast path AMSDU packets that are malformed. They just
  * contain the dot11 header (dot11_t) containing the residual Len (Little

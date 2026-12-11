@@ -223,7 +223,7 @@ static inline void pcie_rx_process_fast_data(struct mwl_priv *priv,
 	struct mwl_sta *sta_info;
 	struct mwl_vif *mwl_vif;
 	struct ieee80211_hdr hdr;
-	u16 hdrlen, ethertype;
+	u16 hdrlen;
 	__le16 fc;
 	struct ieee80211_rx_status *status;
 
@@ -246,7 +246,6 @@ static inline void pcie_rx_process_fast_data(struct mwl_priv *priv,
 	if (!mwl_vif)
 		goto drop_packet_unlock;
 
-	ethertype = (skb->data[20] << 8) | skb->data[21];
 	fc = cpu_to_le16(IEEE80211_FTYPE_DATA | IEEE80211_STYPE_DATA);
 
 	memset(&hdr, 0, sizeof(hdr));
@@ -314,10 +313,15 @@ static inline void pcie_rx_process_fast_data(struct mwl_priv *priv,
 
 	if (ieee80211_is_data_qos(fc)) {
 		__le16 *qos_control;
+		__be16 ethertype;
+
+		if (skb->len < sizeof(rfc1042_header) + sizeof(ethertype) ||
+		    !ieee80211_get_8023_tunnel_proto(skb->data, &ethertype))
+			ethertype = cpu_to_be16(ETH_P_802_2);
 
 		qos_control = (__le16 *)skb_push(skb, IEEE80211_QOS_CTL_LEN);
 		memcpy(skb_push(skb, hdrlen - IEEE80211_QOS_CTL_LEN), &hdr, hdrlen - IEEE80211_QOS_CTL_LEN);
-		if (ethertype == ETH_P_PAE)
+		if (ethertype == cpu_to_be16(ETH_P_PAE))
 			*qos_control = cpu_to_le16(
 				IEEE80211_QOS_CTL_ACK_POLICY_NOACK | 7);
 		else
