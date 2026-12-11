@@ -3245,7 +3245,13 @@ int mwl_fwcmd_get_ratetable(struct ieee80211_hw *hw, u8 *addr, u8 *rate_table,
 		return -EIO;
 	}
 
-	memcpy(rate_table, &pcmd->sorted_rates_idx_map, size);
+	/* The 88W8864 firmware's reply has no type field: its table starts
+	 * right after the address.
+	 */
+	if (priv->chip_type == MWL8864)
+		memcpy(rate_table, &pcmd->type, size);
+	else
+		memcpy(rate_table, &pcmd->sorted_rates_idx_map, size);
 
 	mutex_unlock(&priv->fwcmd_mutex);
 
