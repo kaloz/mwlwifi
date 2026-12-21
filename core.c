@@ -1033,7 +1033,6 @@ static int mwl_wl_init(struct mwl_priv *priv)
 			   priv->hw_data.mac_addr);
 		eth_random_addr(priv->hw_data.mac_addr);
 	}
-
 	SET_IEEE80211_PERM_ADDR(hw, priv->hw_data.mac_addr);
 
 	if (priv->chip_type == MWL8964) {
