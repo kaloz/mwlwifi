@@ -63,6 +63,7 @@ char *mwl_fwcmd_get_cmd_string(unsigned short cmd)
 		{ HOSTCMD_CMD_HT_GUARD_INTERVAL, "HtGuardInterval" },
 		{ HOSTCMD_CMD_SET_FIXED_RATE, "SetFixedRate" },
 		{ HOSTCMD_CMD_SET_IES, "SetInformationElements" },
+		{ HOSTCMD_CMD_SET_HOST_BEACON, "SetHostBeacon" },
 		{ HOSTCMD_CMD_SET_LINKADAPT_CS_MODE, "LinkAdaptCsMode" },
 		{ HOSTCMD_CMD_DUMP_OTP_DATA, "DumpOtpData" },
 		{ HOSTCMD_CMD_SET_MAC_ADDR, "SetMacAddr" },
@@ -1775,6 +1776,40 @@ static int mwl_fwcmd_apply_beacon(struct ieee80211_hw *hw,
 		return -EIO;
 
 	if (mwl_fwcmd_set_country_code(priv, mwl_vif, &vif->bss_conf))
+		return -EIO;
+
+	return 0;
+}
+
+/* Give the firmware the beacon that mac80211 built, to send as is. With no
+ * beacon, it goes back to the one it builds itself.
+ */
+int mwl_fwcmd_set_host_beacon(struct ieee80211_hw *hw,
+			      struct ieee80211_vif *vif,
+			      const u8 *beacon, int len)
+{
+	struct mwl_priv *priv = hw->priv;
+	struct hostcmd_cmd_set_host_beacon *pcmd = priv->pcmd_buf;
+	const int hdrlen = offsetof(struct ieee80211_mgmt, u.beacon);
+
+	if (beacon) {
+		len -= hdrlen;
+		if (len <= 0 || len > sizeof(pcmd->body))
+			return -EINVAL;
+	}
+
+	guard(mutex)(&priv->fwcmd_mutex);
+
+	memset(pcmd, 0x00, sizeof(*pcmd));
+	pcmd->cmd_hdr.cmd = cpu_to_le16(HOSTCMD_CMD_SET_HOST_BEACON);
+	pcmd->cmd_hdr.len = cpu_to_le16(sizeof(*pcmd));
+	pcmd->cmd_hdr.macid = mwl_dev_get_vif(vif)->macid;
+	if (beacon) {
+		pcmd->len = cpu_to_le16(len);
+		memcpy(pcmd->body, beacon + hdrlen, len);
+	}
+
+	if (mwl_hif_exec_cmd(hw, HOSTCMD_CMD_SET_HOST_BEACON))
 		return -EIO;
 
 	return 0;

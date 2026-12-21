@@ -722,12 +722,30 @@ static void mwl_mac80211_bss_info_changed_sta(struct ieee80211_hw *hw,
 				  vif->cfg.aid);
 }
 
+static void mwl_mac80211_host_beacon(struct ieee80211_hw *hw,
+				     struct ieee80211_vif *vif,
+				     struct sk_buff *skb)
+{
+	if (!mwl_host_beacon(hw->priv))
+		return;
+
+	/* If the firmware can't take it, don't leave an older one on air: go
+	 * back to the beacon that the firmware builds.
+	 */
+	if (mwl_fwcmd_set_host_beacon(hw, vif, skb->data, skb->len)) {
+		wiphy_warn(hw->wiphy, "beacon of %u bytes refused by the firmware\n",
+			   skb->len);
+		mwl_fwcmd_set_host_beacon(hw, vif, NULL, 0);
+	}
+}
+
 /* The beacon is only given to the firmware once (see below), but hostapd
  * changes the WSC element while it runs, e.g. to announce that the push
  * button was pressed. Without that, WPS clients don't find the AP. Send
- * just the WSC element again when it changes.
+ * just the WSC element again when it changes, and the whole beacon to a firmware
+ * that takes it as is.
  */
-static void mwl_mac80211_update_wsc_ie(struct ieee80211_hw *hw,
+static void mwl_mac80211_update_beacon(struct ieee80211_hw *hw,
 				       struct ieee80211_vif *vif)
 {
 	struct mwl_vif *mwl_vif = mwl_dev_get_vif(vif);
@@ -759,6 +777,7 @@ static void mwl_mac80211_update_wsc_ie(struct ieee80211_hw *hw,
 		}
 	}
 
+	mwl_mac80211_host_beacon(hw, vif, skb);
 	dev_kfree_skb_any(skb);
 }
 
@@ -862,10 +881,11 @@ static void mwl_mac80211_bss_info_changed_ap(struct ieee80211_hw *hw,
 				if (!mwl_fwcmd_set_beacon(hw, vif, skb->data,
 							  skb->len))
 					mwl_vif->set_beacon = true;
+				mwl_mac80211_host_beacon(hw, vif, skb);
 				dev_kfree_skb_any(skb);
 			}
 		} else if (!priv->open_fw) {
-			mwl_mac80211_update_wsc_ie(hw, vif);
+			mwl_mac80211_update_beacon(hw, vif);
 		}
 	}
 
