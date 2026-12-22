@@ -231,15 +231,35 @@ static int mwl_init_firmware(struct mwl_priv *priv, const char *fw_name)
 }
 
 /* The PCI core attaches the device's node, a child of the PCIe port with
- * a matching reg, to the device's fwnode.
+ * a matching reg, to the device's fwnode. Older device trees describe the
+ * radio in a "mwlwifi" node of the port instead, without a reg: the PCI
+ * core leaves that one alone, so look for it among the port's children.
  */
+static struct fwnode_handle *mwl_get_fwnode(struct device *dev)
+{
+	if (dev_fwnode(dev))
+		return fwnode_handle_get(dev_fwnode(dev));
+
+	return dev->parent ?
+	       device_get_named_child_node(dev->parent, "mwlwifi") : NULL;
+}
+
 static void mwl_process_fw_props(struct mwl_priv *priv)
 {
-	struct device *dev = priv->dev;
+	struct fwnode_handle *node = mwl_get_fwnode(priv->dev);
 	u32 chainmask[2];
 
+	if (!node)
+		return;
+
+	/* An older device tree disables a band by the presence of its
+	 * property; ieee80211-freq-limit has replaced both.
+	 */
+	priv->disable_2g = fwnode_property_present(node, "marvell,2ghz");
+	priv->disable_5g = fwnode_property_present(node, "marvell,5ghz");
+
 	/* <tx rx>; ignored unless both cells are present */
-	if (!device_property_read_u32_array(dev, "marvell,chainmask",
+	if (!fwnode_property_read_u32_array(node, "marvell,chainmask",
 					    chainmask, ARRAY_SIZE(chainmask))) {
 		if (chainmask[0] == 2)
 			priv->antenna_tx = ANTENNA_TX_2;
@@ -252,7 +272,9 @@ static void mwl_process_fw_props(struct mwl_priv *priv)
 			priv->antenna_rx = ANTENNA_RX_3;
 	}
 
-	priv->pwr_node = device_get_named_child_node(dev, "marvell,powertable");
+	priv->pwr_node = fwnode_get_named_child_node(node,
+						     "marvell,powertable");
+	fwnode_handle_put(node);
 }
 
 /* Each power table entry is channel, setcap, the power levels, cdd and
@@ -299,12 +321,13 @@ static struct fwnode_handle *mwl_find_pwr_node(struct mwl_priv *priv,
 }
 
 static void mwl_dump_pwr_tbl(struct mwl_priv *priv, struct fwnode_handle *fw,
-			     int entries)
+			     const char *prop, int entries)
 {
 	char buf[SYSADPT_TX_POWER_LEVEL_TOTAL * 5 + 1];
 	int i, j, len;
 
-	wiphy_debug(priv->hw->wiphy, "power table: %pfw\n", fw);
+	wiphy_debug(priv->hw->wiphy, "power table: %pfw %s\n", fw,
+		    prop);
 	for (i = 0; i < entries; i++) {
 		struct mwl_tx_pwr_tbl *tbl = &priv->tx_pwr_tbl[i];
 
@@ -320,13 +343,14 @@ static void mwl_dump_pwr_tbl(struct mwl_priv *priv, struct fwnode_handle *fw,
 	}
 }
 
-static void mwl_parse_pwr_tbl(struct mwl_priv *priv, struct fwnode_handle *fw)
+static void mwl_parse_pwr_tbl(struct mwl_priv *priv, struct fwnode_handle *fw,
+			      const char *prop)
 {
 	u32 *cells __free(kfree) = NULL;
 	const u32 *val;
 	int count, entries, i, j;
 
-	count = fwnode_property_count_u32(fw, "table");
+	count = fwnode_property_count_u32(fw, prop);
 	entries = min_t(int, count / MWL_PWR_TBL_ENTRY_CELLS,
 			SYSADPT_MAX_NUM_CHANNELS);
 	if (entries <= 0)
@@ -335,7 +359,7 @@ static void mwl_parse_pwr_tbl(struct mwl_priv *priv, struct fwnode_handle *fw)
 	count = entries * MWL_PWR_TBL_ENTRY_CELLS;
 	cells = kmalloc_array(count, sizeof(*cells), GFP_KERNEL);
 	if (!cells ||
-	    fwnode_property_read_u32_array(fw, "table", cells, count))
+	    fwnode_property_read_u32_array(fw, prop, cells, count))
 		return;
 
 	memset(priv->tx_pwr_tbl, 0, sizeof(priv->tx_pwr_tbl));
@@ -352,7 +376,7 @@ static void mwl_parse_pwr_tbl(struct mwl_priv *priv, struct fwnode_handle *fw)
 		tbl->txantenna2 = *val++;
 	}
 
-	mwl_dump_pwr_tbl(priv, fw, entries);
+	mwl_dump_pwr_tbl(priv, fw, prop, entries);
 }
 
 /* Replace the power table with the device tree one for the new region.
@@ -360,17 +384,26 @@ static void mwl_parse_pwr_tbl(struct mwl_priv *priv, struct fwnode_handle *fw)
  */
 static void mwl_load_pwr_tbl(struct mwl_priv *priv, const char *alpha2)
 {
+	const char *region = priv->dfs_region == NL80211_DFS_ETSI ? "ETSI" :
+								    "FCC";
 	struct fwnode_handle *fw;
 
 	if (priv->chip_type == MWL8997 || !priv->pwr_node)
 		return;
 
 	fw = mwl_find_pwr_node(priv, alpha2);
-	if (!fw)
+	if (fw) {
+		mwl_parse_pwr_tbl(priv, fw, "table");
+		fwnode_handle_put(fw);
 		return;
+	}
 
-	mwl_parse_pwr_tbl(priv, fw);
-	fwnode_handle_put(fw);
+	/* An older device tree has one property per table instead of a node,
+	 * named after a country, FCC or ETSI.
+	 */
+	mwl_parse_pwr_tbl(priv, priv->pwr_node,
+			  fwnode_property_present(priv->pwr_node, alpha2) ?
+			  alpha2 : region);
 }
 
 static void mwl_reg_notifier(struct wiphy *wiphy,
@@ -653,11 +686,11 @@ static void mwl_apply_freq_limits(struct mwl_priv *priv)
 
 	wiphy_read_of_freq_limits(wiphy);
 
-	if (!mwl_band_usable(&priv->band_24)) {
+	if (priv->disable_2g || !mwl_band_usable(&priv->band_24)) {
 		wiphy->bands[NL80211_BAND_2GHZ] = NULL;
 		priv->disable_2g = true;
 	}
-	if (!mwl_band_usable(&priv->band_50)) {
+	if (priv->disable_5g || !mwl_band_usable(&priv->band_50)) {
 		wiphy->bands[NL80211_BAND_5GHZ] = NULL;
 		priv->disable_5g = true;
 	}

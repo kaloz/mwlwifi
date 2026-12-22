@@ -70,6 +70,8 @@ mac80211 driver for the Marvell 88W8x64 802.11ac chip
     };
     ```
 
+    Older device trees have a `mwlwifi` node without a reg there instead of `wifi@0,0`, with `marvell,2ghz` or `marvell,5ghz` to disable a band and the power tables as properties of `marvell,powertable` (`FCC`, `ETSI` or a country code). They are still read.
+
     The first node whose country or regdomain matches is used, so list countries before regions. Each table entry is `<channel setcap power[16] cdd txantenna2>`.
 
     To see if your device needs/accepts an external power table or not, run the following:
