@@ -152,8 +152,8 @@ static int mwl_mac80211_start(struct ieee80211_hw *hw)
 	return 0;
 
 fwcmd_fail:
-	mwl_hif_irq_disable(hw);
 	mwl_hif_disable_data_tasks(hw);
+	mwl_hif_irq_disable(hw);
 
 	return rc;
 }
@@ -164,11 +164,11 @@ static void mwl_mac80211_stop(struct ieee80211_hw *hw, bool suspend)
 
 	ieee80211_stop_queues(hw);
 
-	/* Disable interrupts */
-	mwl_hif_irq_disable(hw);
-
-	/* Disable the TX work and RX NAPI. */
+	/* Disable the TX work and RX NAPI, then the interrupts: the end of
+	 * a NAPI poll enables them.
+	 */
 	mwl_hif_disable_data_tasks(hw);
+	mwl_hif_irq_disable(hw);
 
 	/* Return all skbs to mac80211 */
 	mwl_hif_tx_return_pkts(hw);

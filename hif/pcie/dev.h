@@ -601,8 +601,8 @@ struct pcie_priv {
 
 	struct sk_buff_head txq[PCIE_NUM_OF_DESC_DATA];
 
-	spinlock_t int_mask_lock ____cacheline_aligned_in_smp;
-	struct work_struct tx_work;      /* on system_bh_wq */
+	/* on system_bh_wq */
+	struct work_struct tx_work ____cacheline_aligned_in_smp;
 	struct work_struct tx_done_work; /* on system_bh_wq */
 	/* NAPI */
 	struct net_device *napi_dev;
@@ -1129,22 +1129,6 @@ static inline void pcie_arm_tx_poll(struct pcie_priv *pcie_priv)
 		hrtimer_start(&pcie_priv->tx_poll_timer,
 			      us_to_ktime(pcie_priv->tx_poll_us),
 			      HRTIMER_MODE_REL);
-}
-
-static inline void pcie_mask_int(struct pcie_priv *pcie_priv,
-				 u32 mask_bit, bool set)
-{
-	void __iomem *int_status_mask;
-	u32 status;
-
-	guard(spinlock_irqsave)(&pcie_priv->int_mask_lock);
-	int_status_mask = pcie_priv->iobase1 +
-		MACREG_REG_A2H_INTERRUPT_STATUS_MASK;
-	status = readl(int_status_mask);
-	if (set)
-		writel((status | mask_bit), int_status_mask);
-	else
-		writel((status & ~mask_bit), int_status_mask);
 }
 
 #endif /* _DEV_H_ */

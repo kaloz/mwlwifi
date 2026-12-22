@@ -661,8 +661,11 @@ done:
 			pcie_arm_tx_poll(pcie_priv);
 	}
 
+	/* A frame that came in meanwhile has set its bit in the cause
+	 * register: the interrupt follows as soon as it is enabled.
+	 */
 	if (rx_cnt < budget && napi_complete_done(napi, rx_cnt))
-		pcie_mask_int(pcie_priv, MACREG_A2HRIC_RX_DONE_HEAD_RDY, true);
+		priv->hif.ops->irq_enable(hw);
 
 	return rx_cnt;
 }
