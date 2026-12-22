@@ -197,6 +197,10 @@ struct mwl_hw_data {
  * its own TIM, since it buffers the frames of dozing stations itself.
  */
 #define MWL_SC4_OPEN_FW_BEACON		2
+/* It reports the fate of each frame, raises an interrupt for it, and sends
+ * null frames.
+ */
+#define MWL_SC4_OPEN_FW_TXS		4
 
 /* That firmware only has group key blocks for the first station IDs. */
 #define MWL_SC4_MESH_MAX_STNID		18
@@ -303,6 +307,7 @@ struct mwl_priv {
 	struct hostcmd_get_hw_spec hw_spec;
 
 	struct timer_list period_timer;
+	unsigned long timer_period;	/* jiffies */
 
 	/* keep survey information */
 	bool sw_scanning;
@@ -657,6 +662,12 @@ static inline bool mwl_mesh_hw_crypto(const struct mwl_priv *priv)
 static inline bool mwl_host_beacon(const struct mwl_priv *priv)
 {
 	return mwl_sc4_open_fw(priv, MWL_SC4_OPEN_FW_BEACON);
+}
+
+/* Whether the firmware reports the fate of each frame, with an interrupt. */
+static inline bool mwl_sc4_txs(const struct mwl_priv *priv)
+{
+	return mwl_sc4_open_fw(priv, MWL_SC4_OPEN_FW_TXS);
 }
 
 #endif /* _CORE_H_ */

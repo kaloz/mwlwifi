@@ -102,10 +102,31 @@ static int pcie_tx_ring_init_ndp(struct mwl_priv *priv)
 	return 0;
 }
 
-/* Unmap a TX buffer that the firmware has returned, or that it will never
- * return, and hand the skb back to mac80211.
+/* Set the ACK status and the number of tries from what the open firmware
+ * says of the frame.
  */
-static void pcie_tx_return_skb_ndp(struct mwl_priv *priv, u32 index,
+static void pcie_tx_set_fate_ndp(struct mwl_priv *priv, u32 fate,
+				 struct ieee80211_tx_info *tx_info)
+{
+	bool acked = fate & TXDONE_USER_ACKED;
+
+	priv->txs_report++;
+	if (acked) {
+		priv->txs_ack++;
+	} else {
+		priv->txs_noack++;
+		tx_info->flags &= ~IEEE80211_TX_STAT_ACK;
+	}
+	if (tx_info->status.rates[0].idx >= 0)
+		tx_info->status.rates[0].count =
+			FIELD_GET(TXDONE_USER_TRIES, fate) + acked;
+}
+
+/* Unmap a TX buffer that the firmware has returned, or that it will never
+ * return, and hand the skb back to mac80211. fate: its user word in the TX
+ * done ring.
+ */
+static void pcie_tx_return_skb_ndp(struct mwl_priv *priv, u32 index, u32 fate,
 				   bool dropped)
 {
 	struct pcie_priv *pcie_priv = priv->hif.priv;
@@ -150,12 +171,28 @@ static void pcie_tx_return_skb_ndp(struct mwl_priv *priv, u32 index,
 		skb_pull(skb, sizeof(*dma_data) - hdrlen);
 	}
 
+	/* Neither acknowledged nor tried: the firmware never sent it. It
+	 * does so with a TCP acknowledgment that a later one makes useless.
+	 */
+	if (pcie_priv->txs_fw &&
+	    !(fate & (TXDONE_USER_ACKED | TXDONE_USER_TRIES)))
+		dropped = true;
+
 	if (dropped) {
 		ieee80211_free_txskb(priv->hw, skb);
 		return;
 	}
 
-	pcie_tx_prepare_info(priv, 0, tx_info);
+	if (pcie_priv->txs_fw) {
+		/* The other frames go out at a fixed rate. */
+		bool rated = tx_ctrl->flags &
+			     (TX_CTRL_TYPE_DATA | TX_CTRL_MESH);
+
+		pcie_tx_prepare_info(priv, rated ? tx_ctrl->rate : 0, tx_info);
+		pcie_tx_set_fate_ndp(priv, fate, tx_info);
+	} else {
+		pcie_tx_prepare_info(priv, 0, tx_info);
+	}
 	ieee80211_tx_status_skb(priv->hw, skb);
 }
 
@@ -173,7 +210,7 @@ static void pcie_tx_ring_cleanup_ndp(struct mwl_priv *priv)
 	 */
 	for (i = 0; i < MAX_TX_RING_SEND_SIZE; i++)
 		if (desc->tx_vbuflist[i])
-			pcie_tx_return_skb_ndp(priv, i, true);
+			pcie_tx_return_skb_ndp(priv, i, 0, true);
 	desc->tx_sent_tail = 0;
 	desc->tx_sent_head = 0;
 	desc->tx_done_tail = 0;
@@ -255,7 +292,7 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 	tx_info = IEEE80211_SKB_CB(tx_skb);
 	tx_ctrl = (void *)tx_info->driver_data;
 
-	/* The firmware reports completions 64 at a time, and not at all
+	/* The stock firmware reports completions 64 at a time, and not at all
 	 * while fewer than 64 are outstanding, so a sending socket would
 	 * wait on frames that are long gone and a UDP sender with the
 	 * default buffer stalls. Release the socket's memory now, unless
@@ -265,7 +302,8 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 	 * local sender fills the driver's queue and adds latency. See
 	 * pcie_tx_release_tcp_ndp() for what TCP needs.
 	 */
-	if (tx_skb->sk && sk_fullsock(tx_skb->sk) && !sk_is_tcp(tx_skb->sk) &&
+	if (!pcie_priv->txs_fw && tx_skb->sk && sk_fullsock(tx_skb->sk) &&
+	    !sk_is_tcp(tx_skb->sk) &&
 	    !(tx_info->flags & IEEE80211_TX_CTL_REQ_TX_STATUS))
 		skb_orphan(tx_skb);
 
@@ -339,11 +377,13 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 	pnext_tx_desc->data = cpu_to_le32(dma);
 	pnext_tx_desc->ctrl = cpu_to_le32(ctrl);
 	desc->tx_buflen[index] = tx_skb->len;
-	pnext_tx_desc->user = cpu_to_le32(index);
+	pnext_tx_desc->user = cpu_to_le32(pcie_priv->txs_fw ?
+					  index | TXDONE_USER_WANTED : index);
 
 	if (tx_ctrl->flags & TX_CTRL_STATUS_SENT) {
 		__set_bit(index, desc->tx_status_sent);
-	} else if ((tx_ctrl->flags & TX_CTRL_TYPE_DATA) &&
+	} else if (!pcie_priv->txs_fw &&
+		   (tx_ctrl->flags & TX_CTRL_TYPE_DATA) &&
 		   (tx_ctrl->rate != 0)) {
 		__set_bit(index, desc->tx_status_sent);
 		skb_push(tx_skb, tx_ctrl->hdrlen);
@@ -549,9 +589,21 @@ void pcie_tx_skbs_ndp(struct work_struct *work)
 	}
 
 	/* Look again once the firmware has room: mac80211 doesn't call
-	 * wake_tx_queue for frames it already told the driver about.
+	 * wake_tx_queue for frames it already told the driver about. The
+	 * completion that makes room looks at tx_txq_waiting after it has
+	 * held the same lock. If they all came before it was set, none is
+	 * left to do that.
 	 */
-	WRITE_ONCE(pcie_priv->tx_txq_waiting, !room);
+	if (room) {
+		WRITE_ONCE(pcie_priv->tx_txq_waiting, false);
+	} else {
+		scoped_guard(spinlock_bh, &pcie_priv->tx_desc_lock) {
+			WRITE_ONCE(pcie_priv->tx_txq_waiting, true);
+			room = !pcie_priv->desc_data_ndp.tx_desc_busy_cnt;
+		}
+		if (room)
+			pcie_schedule_tx(pcie_priv);
+	}
 
 	if (pcie_priv->desc_data_ndp.tx_desc_busy_cnt)
 		pcie_arm_tx_poll(pcie_priv);
@@ -576,7 +628,7 @@ void pcie_tx_done_ndp(struct ieee80211_hw *hw)
 	struct pcie_desc_data_ndp *desc = &pcie_priv->desc_data_ndp;
 	u32 tx_done_head, tx_done_tail;
 	struct tx_ring_done *ptx_ring_done;
-	u32 index;
+	u32 user, index;
 
 	guard(spinlock_bh)(&pcie_priv->tx_desc_lock);
 
@@ -588,7 +640,8 @@ void pcie_tx_done_ndp(struct ieee80211_hw *hw)
 	while (tx_done_head != tx_done_tail) {
 		ptx_ring_done = &desc->ptx_ring_done[tx_done_tail];
 
-		index = le32_to_cpu(ptx_ring_done->user);
+		user = le32_to_cpu(ptx_ring_done->user);
+		index = pcie_priv->txs_fw ? user & TXDONE_USER_INDEX : user;
 		ptx_ring_done->user = 0;
 		/* Skip a bad entry rather than stall the ring on it. The
 		 * firmware has still finished with one descriptor, so count
@@ -602,7 +655,7 @@ void pcie_tx_done_ndp(struct ieee80211_hw *hw)
 			wiphy_err_ratelimited(hw->wiphy,
 					      "buffer is NULL for tx done ring\n");
 		} else {
-			pcie_tx_return_skb_ndp(priv, index, false);
+			pcie_tx_return_skb_ndp(priv, index, user, false);
 		}
 		if (desc->tx_desc_busy_cnt)
 			desc->tx_desc_busy_cnt--;
@@ -651,6 +704,7 @@ static int pcie_tx_prepare_ndp(struct ieee80211_hw *hw,
 			       struct ieee80211_sta *sta, struct sk_buff *skb)
 {
 	struct mwl_priv *priv = hw->priv;
+	struct pcie_priv *pcie_priv = priv->hif.priv;
 	struct ieee80211_tx_info *tx_info;
 	struct ieee80211_key_conf *k_conf;
 	struct mwl_vif *mwl_vif;
@@ -716,6 +770,12 @@ static int pcie_tx_prepare_ndp(struct ieee80211_hw *hw,
 		mesh_data = true;
 	}
 
+	/* A null frame is only a header, too. The stock firmware sends none
+	 * whichever way it gets it.
+	 */
+	if (pcie_priv->txs_fw && ieee80211_is_any_nullfunc(wh->frame_control))
+		mgmtframe = true;
+
 	/* The firmware builds the header of data frames itself, from the
 	 * queue they're sent on, so an injected data frame without a vif
 	 * can't be sent as it is.
@@ -775,18 +835,19 @@ static int pcie_tx_prepare_ndp(struct ieee80211_hw *hw,
 			}
 		}
 
-		/* The firmware reports no ACK status, and can hold on to
-		 * probe responses for minutes and deauth/disassoc frames for
-		 * seconds, so report the status of a copy right away. A late
-		 * deauth status made hostapd remove a client that had
+		/* The stock firmware reports no ACK status, and can hold on
+		 * to probe responses for minutes and deauth/disassoc frames
+		 * for seconds, so report the status of a copy right away. A
+		 * late deauth status made hostapd remove a client that had
 		 * reconnected in the meantime.
 		 */
-		if (ieee80211_is_deauth(wh->frame_control) ||
-		    ieee80211_is_disassoc(wh->frame_control) ||
-		    ieee80211_is_assoc_resp(wh->frame_control) ||
-		    ieee80211_is_reassoc_resp(wh->frame_control) ||
-		    (ieee80211_is_probe_resp(wh->frame_control) &&
-		     (tx_info->flags & IEEE80211_TX_CTL_REQ_TX_STATUS))) {
+		if (!pcie_priv->txs_fw &&
+		    (ieee80211_is_deauth(wh->frame_control) ||
+		     ieee80211_is_disassoc(wh->frame_control) ||
+		     ieee80211_is_assoc_resp(wh->frame_control) ||
+		     ieee80211_is_reassoc_resp(wh->frame_control) ||
+		     (ieee80211_is_probe_resp(wh->frame_control) &&
+		      (tx_info->flags & IEEE80211_TX_CTL_REQ_TX_STATUS)))) {
 			struct sk_buff *ack_skb;
 			struct ieee80211_tx_info *ack_info;
 
@@ -896,8 +957,8 @@ static int pcie_tx_prepare_ndp(struct ieee80211_hw *hw,
 	if (mesh_data)
 		tx_ctrl->flags |= TX_CTRL_MESH;
 	/* With a rate, the status is reported as soon as the frame goes to
-	 * the firmware, which only reports completions 64 at a time. Do
-	 * that for null-data frames too: hostapd polls idle stations with
+	 * the stock firmware, which only reports completions 64 at a time.
+	 * Do that for null-data frames too: hostapd polls idle stations with
 	 * them and disconnects a station whose poll gets no status.
 	 */
 	tx_ctrl->rate = sta ? sta_info->tx_rate_info : 0;

@@ -266,7 +266,7 @@ struct pcie_dma_data {
 
 /* Buff removed from Tx Send Ring */
 #define MACREG_A2HRIC_TX_DESC_TAIL_RDY     (1<<9)
-/* Buff added to Tx Done Ring */
+/* Buff added to Tx Done Ring; only the open firmware raises it */
 #define MACREG_A2HRIC_TX_DONE_HEAD_RDY     (1<<10)
 /* Records added to Accounting Ring */
 #define MACREG_A2HRIC_ACNT_HEAD_RDY        (1<<12)
@@ -278,6 +278,7 @@ struct pcie_dma_data {
 #define MACREG_A2HRIC_NEWDP_CHANNEL_SWITCH (1<<20)
 
 #define ISR_SRC_BITS_NDP     ((MACREG_A2HRIC_ACNT_HEAD_RDY) | \
+			      (MACREG_A2HRIC_TX_DONE_HEAD_RDY) | \
 			      (MACREG_A2HRIC_RX_DONE_HEAD_RDY) | \
 			      (MACREG_A2HRIC_NEWDP_DFS)     | \
 			      (MACREG_A2HRIC_NEWDP_CHANNEL_SWITCH))
@@ -400,6 +401,14 @@ struct pcie_tx_desc_ndp {
 struct tx_ring_done {
 	__le32 user;
 } __packed;
+
+/* The user word of a TX descriptor comes back in the TX done ring. The open
+ * firmware adds the fate of the frame when TXDONE_USER_WANTED is set.
+ */
+#define TXDONE_USER_INDEX	GENMASK(11, 0)	/* < MAX_TX_RING_SEND_SIZE */
+#define TXDONE_USER_TRIES	GENMASK(23, 16)	/* the ones that failed */
+#define TXDONE_USER_ACKED	BIT(30)
+#define TXDONE_USER_WANTED	BIT(31)
 
 #define RXRING_CTRL_CASE_MASK   GENMASK(4, 0)   /* What is in the buffer(RXRING_CASE_*) */
 #define RXRING_CTRL_STA_MASK    GENMASK(13, 5)  /* STA information (or Mcast group) */
@@ -664,8 +673,12 @@ struct pcie_priv {
 	struct pcie_desc_data_ndp desc_data_ndp;
 	int tx_done_cnt;
 	int tx_done_timer_cnt;
-	/* 88W8964: the firmware raises no interrupt for TX completions,
-	 * so the TX done ring is polled while frames are in flight.
+	/* 88W8964: the firmware reports the fate of each frame, with an
+	 * interrupt (mwl_sc4_txs()).
+	 */
+	bool txs_fw;
+	/* The stock one raises no interrupt for TX completions, so the TX
+	 * done ring is polled while frames are in flight.
 	 */
 	struct hrtimer tx_poll_timer;
 	u32 tx_poll_us;

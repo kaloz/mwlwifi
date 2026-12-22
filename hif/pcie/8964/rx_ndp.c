@@ -653,9 +653,9 @@ done:
 	if (pending)
 		return budget;
 
-	/* Reap TX completions here too: the firmware raises no interrupt
-	 * for them. Refill the TX ring if frames are waiting, and poll
-	 * again while frames are in flight.
+	/* Reap TX completions here too, and refill the TX ring if frames
+	 * are waiting. The stock firmware raises no interrupt for them:
+	 * poll again while frames are in flight.
 	 */
 	if (pcie_priv->desc_data_ndp.tx_desc_busy_cnt) {
 		pcie_tx_done_ndp(hw);

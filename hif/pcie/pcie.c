@@ -773,6 +773,12 @@ static int pcie_init_ndp(struct ieee80211_hw *hw)
 	ether_addr_copy(&priv->hw_data.mac_addr[0], get_hw_spec.permanent_addr);
 	priv->hw_data.fw_release_num = le32_to_cpu(get_hw_spec.fw_release_num);
 	priv->hw_data.hw_version = get_hw_spec.version;
+	pcie_priv->txs_fw = mwl_sc4_txs(priv);
+	if (pcie_priv->txs_fw) {
+		/* The interrupts are enough; the heartbeat needs a timer. */
+		pcie_priv->tx_poll_us = 0;
+		priv->timer_period = HZ;
+	}
 
 	set_hw_spec.wcb_base[0] = cpu_to_le32(desc->pphys_tx_ring);
 	set_hw_spec.wcb_base[1] = cpu_to_le32(desc->pphys_tx_ring_done);
@@ -976,6 +982,10 @@ static void pcie_timer_routine_ndp(struct ieee80211_hw *hw)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
+
+	/* The interrupt of the TX done ring does all of this. */
+	if (pcie_priv->txs_fw)
+		return;
 
 	if (pcie_tx_pending_ndp(pcie_priv))
 		pcie_schedule_tx(pcie_priv);
