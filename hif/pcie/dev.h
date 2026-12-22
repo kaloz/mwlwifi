@@ -580,8 +580,7 @@ struct pcie_priv {
 
 	struct sk_buff_head txq[PCIE_NUM_OF_DESC_DATA];
 
-	spinlock_t int_mask_lock ____cacheline_aligned_in_smp;
-	struct tasklet_struct tx_task;
+	struct tasklet_struct tx_task ____cacheline_aligned_in_smp;
 	struct tasklet_struct tx_done_task;
 	/* NAPI */
 	struct net_device *napi_dev;
@@ -1022,24 +1021,6 @@ static inline bool pcie_rx_remove_dma_header(struct sk_buff *skb, __le16 qos)
 		skb_pull(skb, sizeof(*dma_data) - hdrlen);
 
 	return true;
-}
-
-static inline void pcie_mask_int(struct pcie_priv *pcie_priv,
-				 u32 mask_bit, bool set)
-{
-	unsigned long flags;
-	void __iomem *int_status_mask;
-	u32 status;
-
-	spin_lock_irqsave(&pcie_priv->int_mask_lock, flags);
-	int_status_mask = pcie_priv->iobase1 +
-		MACREG_REG_A2H_INTERRUPT_STATUS_MASK;
-	status = readl(int_status_mask);
-	if (set)
-		writel((status | mask_bit), int_status_mask);
-	else
-		writel((status & ~mask_bit), int_status_mask);
-	spin_unlock_irqrestore(&pcie_priv->int_mask_lock, flags);
 }
 
 #endif /* _DEV_H_ */

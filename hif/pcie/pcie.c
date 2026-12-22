@@ -207,7 +207,6 @@ static int pcie_init_8997(struct ieee80211_hw *hw)
 	struct hostcmd_set_hw_spec set_hw_spec;
 	int rc, i;
 
-	spin_lock_init(&pcie_priv->int_mask_lock);
 	tasklet_init(&pcie_priv->tx_task,
 		     (void *)pcie_8997_tx_skbs, (unsigned long)hw);
 	tasklet_disable(&pcie_priv->tx_task);
@@ -308,7 +307,6 @@ static int pcie_init_8864(struct ieee80211_hw *hw)
 	struct hostcmd_set_hw_spec set_hw_spec;
 	int rc, i;
 
-	spin_lock_init(&pcie_priv->int_mask_lock);
 	tasklet_init(&pcie_priv->tx_task, (void *)pcie_8864_tx_skbs, (unsigned long)hw);
 	tasklet_disable(&pcie_priv->tx_task);
 	tasklet_init(&pcie_priv->tx_done_task, (void *)pcie_8864_tx_done_task, (unsigned long)hw);
@@ -830,7 +828,6 @@ static int pcie_init_ndp(struct ieee80211_hw *hw)
 	struct hostcmd_set_hw_spec set_hw_spec;
 	int rc;
 
-	spin_lock_init(&pcie_priv->int_mask_lock);
 	tasklet_init(&pcie_priv->tx_task,
 		     (void *)pcie_tx_skbs_ndp, (unsigned long)hw);
 	tasklet_disable(&pcie_priv->tx_task);
@@ -1035,6 +1032,11 @@ static void pcie_disable_data_tasks_ndp(struct ieee80211_hw *hw)
 
 	tasklet_disable(&pcie_priv->tx_task);
 	tasklet_disable(&pcie_priv->rx_task);
+
+	/* The end of the RX tasklet has enabled the interrupts again if it
+	 * was running when they were disabled.
+	 */
+	pcie_irq_disable(hw);
 }
 
 static irqreturn_t pcie_isr_ndp(struct ieee80211_hw *hw)
@@ -1057,14 +1059,11 @@ static irqreturn_t pcie_isr_ndp(struct ieee80211_hw *hw)
 		if (int_status & MACREG_A2HRIC_ACNT_HEAD_RDY)
 			ieee80211_queue_work(hw, &priv->account_handle);
 
-		if (int_status & MACREG_A2HRIC_RX_DONE_HEAD_RDY) {
-			if (!pcie_priv->is_rx_schedule) {
-				pcie_mask_int(pcie_priv,
-					      MACREG_A2HRIC_RX_DONE_HEAD_RDY,
-					      false);
-				tasklet_schedule(&pcie_priv->rx_task);
-				pcie_priv->is_rx_schedule = true;
-			}
+		if ((int_status & MACREG_A2HRIC_RX_DONE_HEAD_RDY) &&
+		    !pcie_priv->is_rx_schedule) {
+			priv->hif.ops->irq_disable(hw);
+			pcie_priv->is_rx_schedule = true;
+			tasklet_schedule(&pcie_priv->rx_task);
 		}
 
 		if (int_status & MACREG_A2HRIC_NEWDP_DFS) {

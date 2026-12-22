@@ -623,6 +623,9 @@ out:
 	writel(rx_done_tail, pcie_priv->iobase1 + MACREG_REG_RXDONETAIL);
 	writel(rx_desc_head, pcie_priv->iobase1 + MACREG_REG_RXDESCHEAD);
 
-	pcie_mask_int(pcie_priv, MACREG_A2HRIC_RX_DONE_HEAD_RDY, true);
+	/* A frame that came in meanwhile has set its bit in the cause
+	 * register: the interrupt follows as soon as it is enabled.
+	 */
 	pcie_priv->is_rx_schedule = false;
+	priv->hif.ops->irq_enable(hw);
 }
