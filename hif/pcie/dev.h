@@ -484,6 +484,8 @@ struct pcie_desc_data_ndp {
 	/* keept the skb owned by fw */
 	dma_addr_t pphys_tx_buflist[MAX_TX_RING_SEND_SIZE];
 	struct sk_buff *tx_vbuflist[MAX_TX_RING_SEND_SIZE];
+	/* the skb was already there at the last pcie_tx_release_tcp_ndp() */
+	DECLARE_BITMAP(tx_held, MAX_TX_RING_SEND_SIZE);
 	u32 tx_vbuflist_idx;              /* idx to empty slot in tx_vbuflist*/
 	struct sk_buff *rx_vbuflist[MAX_NUM_RX_DESC];
 	struct tx_ring_done *ptx_ring_done;

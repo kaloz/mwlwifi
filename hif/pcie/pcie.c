@@ -1110,6 +1110,7 @@ static void pcie_timer_routine_ndp(struct ieee80211_hw *hw)
 
 	if ((++cnt * SYSADPT_TIMER_WAKEUP_TIME) >= CHECK_TX_DONE_TIME) {
 		pcie_tx_done_ndp(hw);
+		pcie_tx_release_tcp_ndp(hw);
 		cnt = 0;
 	}
 }
