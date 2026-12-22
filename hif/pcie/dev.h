@@ -507,6 +507,8 @@ struct pcie_desc_data_ndp {
 	u16 tx_buflen[MAX_TX_RING_SEND_SIZE]; /* mapped length of the skb */
 	/* mac80211 already has the status of the skb */
 	DECLARE_BITMAP(tx_status_sent, MAX_TX_RING_SEND_SIZE);
+	/* the skb was already there at the last pcie_tx_release_tcp_ndp() */
+	DECLARE_BITMAP(tx_held, MAX_TX_RING_SEND_SIZE);
 	u32 tx_vbuflist_idx;              /* idx to empty slot in tx_vbuflist*/
 	struct page *rx_vbuflist[MAX_NUM_RX_DESC];
 	struct tx_ring_done *ptx_ring_done;

@@ -211,6 +211,7 @@ static inline u32 pcie_tx_set_skb(struct mwl_priv *priv, struct sk_buff *skb,
 	desc->tx_vbuflist_idx = (index + 1) % MAX_TX_RING_SEND_SIZE;
 	desc->pphys_tx_buflist[index] = dma;
 	desc->tx_vbuflist[index] = skb;
+	__clear_bit(index, desc->tx_held);
 
 	return index;
 }
@@ -259,9 +260,10 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 	 * wait on frames that are long gone and a UDP sender with the
 	 * default buffer stalls. Release the socket's memory now, unless
 	 * the TX status is wanted (mac80211 also sets REQ_TX_STATUS for a
-	 * socket that asked for wifi status). TCP is left alone: TSQ
+	 * socket that asked for wifi status). TCP is left alone here: TSQ
 	 * allows far more than the firmware holds back, and without it a
-	 * local sender fills the driver's queue and adds latency.
+	 * local sender fills the driver's queue and adds latency. See
+	 * pcie_tx_release_tcp_ndp() for what TCP needs.
 	 */
 	if (tx_skb->sk && sk_fullsock(tx_skb->sk) && !sk_is_tcp(tx_skb->sk) &&
 	    !(tx_info->flags & IEEE80211_TX_CTL_REQ_TX_STATUS))
@@ -612,6 +614,34 @@ void pcie_tx_done_ndp(struct ieee80211_hw *hw)
 	writel(tx_done_tail, pcie_priv->iobase1 +
 	       MACREG_REG_TXDONETAIL);
 	desc->tx_done_tail = tx_done_tail;
+}
+
+/* TCP does not retransmit a segment while the driver still holds the
+ * original, and the firmware keeps the last frames of a burst until 64 are
+ * outstanding: a segment lost on the air, sent by the host itself and
+ * followed by silence, was never sent again. Called every
+ * CHECK_TX_DONE_TIME, this lets go of the socket of the frames that were
+ * already there the last time, well before the shortest retransmission
+ * timeout (200 ms), while TSQ still limits a flow that moves. The open
+ * firmware (txs_fw) holds nothing back.
+ */
+void pcie_tx_release_tcp_ndp(struct ieee80211_hw *hw)
+{
+	struct mwl_priv *priv = hw->priv;
+	struct pcie_priv *pcie_priv = priv->hif.priv;
+	struct pcie_desc_data_ndp *desc = &pcie_priv->desc_data_ndp;
+	struct sk_buff *skb;
+	int i;
+
+	guard(spinlock_bh)(&pcie_priv->tx_desc_lock);
+
+	for (i = 0; i < MAX_TX_RING_SEND_SIZE; i++) {
+		skb = desc->tx_vbuflist[i];
+		if (!skb || !__test_and_set_bit(i, desc->tx_held))
+			continue;
+		if (skb->sk && sk_fullsock(skb->sk) && sk_is_tcp(skb->sk))
+			skb_orphan(skb);
+	}
 }
 
 /* Fill in the driver data of a frame for pcie_tx_skb_ndp(), and return
