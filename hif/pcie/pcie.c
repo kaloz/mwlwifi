@@ -784,13 +784,11 @@ static irqreturn_t pcie_isr_ndp(struct ieee80211_hw *hw)
 		if (int_status & MACREG_A2HRIC_ACNT_HEAD_RDY)
 			ieee80211_queue_work(hw, &priv->account_handle);
 
-		if (int_status & MACREG_A2HRIC_RX_DONE_HEAD_RDY) {
-			if (napi_schedule_prep(&pcie_priv->napi)) {
-				pcie_mask_int(pcie_priv,
-					      MACREG_A2HRIC_RX_DONE_HEAD_RDY,
-					      false);
-				__napi_schedule(&pcie_priv->napi);
-			}
+		if ((int_status & (MACREG_A2HRIC_RX_DONE_HEAD_RDY |
+				   MACREG_A2HRIC_TX_DONE_HEAD_RDY)) &&
+		    napi_schedule_prep(&pcie_priv->napi)) {
+			priv->hif.ops->irq_disable(hw);
+			__napi_schedule(&pcie_priv->napi);
 		}
 
 		if (int_status & MACREG_A2HRIC_NEWDP_DFS) {
