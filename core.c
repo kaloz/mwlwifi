@@ -880,8 +880,7 @@ static void timer_routine(struct timer_list *t)
 
 	mwl_hif_timer_routine(hw);
 
-	mod_timer(&priv->period_timer, jiffies +
-		  msecs_to_jiffies(SYSADPT_TIMER_WAKEUP_TIME));
+	mod_timer(&priv->period_timer, jiffies + priv->timer_period);
 }
 
 static int mwl_wl_init(struct mwl_priv *priv)
@@ -956,6 +955,7 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	priv->wmm_enabled = false;
 	priv->powinited = 0;
 	priv->wds_check = false;
+	priv->timer_period = msecs_to_jiffies(SYSADPT_TIMER_WAKEUP_TIME);
 	priv->csa_active = false;
 	priv->dfs_chirp_count_min = 5;
 	priv->dfs_chirp_time_interval = 1000;
@@ -1006,6 +1006,11 @@ static int mwl_wl_init(struct mwl_priv *priv)
 		rc = -ENODEV;
 		goto err_open_fw;
 	}
+	wiphy_info(hw->wiphy, "beacons built by %s, per-frame tx status %s\n",
+		   priv->open_fw || mwl_host_beacon(priv) ?
+		   "mac80211 (open firmware)" : "the firmware",
+		   priv->open_fw || mwl_sc4_txs(priv) ?
+		   "from the firmware" : "not available");
 
 	/* With the open firmware, mac80211 builds the beacons (and so the
 	 * TIM), tracks dozing stations and buffers their frames.  With
@@ -1138,8 +1143,7 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	 * ieee80211_register_hw() creates.
 	 */
 	timer_setup(&priv->period_timer, timer_routine, 0);
-	mod_timer(&priv->period_timer, jiffies +
-		  msecs_to_jiffies(SYSADPT_TIMER_WAKEUP_TIME));
+	mod_timer(&priv->period_timer, jiffies + priv->timer_period);
 
 	priv->jiffies_ampdu = jiffies;
 	return rc;
