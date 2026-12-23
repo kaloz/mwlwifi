@@ -755,8 +755,6 @@ static int pcie_init_ndp(struct ieee80211_hw *hw)
 	rc = pcie_init_napi(pcie_priv, pcie_rx_poll_ndp);
 	if (rc)
 		return rc;
-	pcie_priv->tx_inflight_max = TX_INFLIGHT_MAX;
-	pcie_priv->tx_inflight_multi = TX_INFLIGHT_MULTI;
 
 	rc = pcie_tx_init_ndp(hw);
 	if (rc)
@@ -779,6 +777,8 @@ static int pcie_init_ndp(struct ieee80211_hw *hw)
 		pcie_priv->tx_poll_us = 0;
 		priv->timer_period = HZ;
 	}
+	pcie_priv->tx_inflight_max = mwl_sc4_short_ampdu(priv) ?
+		TX_INFLIGHT_MAX : TX_INFLIGHT_MAX_STOCK;
 
 	set_hw_spec.wcb_base[0] = cpu_to_le32(desc->pphys_tx_ring);
 	set_hw_spec.wcb_base[1] = cpu_to_le32(desc->pphys_tx_ring_done);
@@ -830,8 +830,6 @@ static void pcie_get_info_ndp(struct ieee80211_hw *hw, struct seq_file *s)
 	seq_printf(s, "iobase1: %p\n",
 		   pcie_priv->iobase1);
 	seq_printf(s, "tx inflight max: %u\n", pcie_priv->tx_inflight_max);
-	seq_printf(s, "tx inflight max, several stations: %u\n",
-		   pcie_priv->tx_inflight_multi);
 }
 
 static void pcie_get_tx_status_ndp(struct ieee80211_hw *hw, struct seq_file *s)

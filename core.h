@@ -201,6 +201,8 @@ struct mwl_hw_data {
  * null frames.
  */
 #define MWL_SC4_OPEN_FW_TXS		4
+/* It ends an A-MPDU at about 100 full frames. */
+#define MWL_SC4_OPEN_FW_AMPDU		5
 
 /* That firmware only has group key blocks for the first station IDs. */
 #define MWL_SC4_MESH_MAX_STNID		18
@@ -668,6 +670,12 @@ static inline bool mwl_host_beacon(const struct mwl_priv *priv)
 static inline bool mwl_sc4_txs(const struct mwl_priv *priv)
 {
 	return mwl_sc4_open_fw(priv, MWL_SC4_OPEN_FW_TXS);
+}
+
+/* Whether the firmware keeps its A-MPDUs short. */
+static inline bool mwl_sc4_short_ampdu(const struct mwl_priv *priv)
+{
+	return mwl_sc4_open_fw(priv, MWL_SC4_OPEN_FW_AMPDU);
 }
 
 #endif /* _CORE_H_ */
