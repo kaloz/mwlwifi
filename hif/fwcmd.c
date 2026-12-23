@@ -1972,7 +1972,11 @@ int mwl_fwcmd_set_new_stn_add_sc4(struct ieee80211_hw *hw,
 	}
 
 	pcmd->is_qos_sta = sta->wme;
-	pcmd->qos_info = ((sta->uapsd_queues << 4) | (sta->max_sp << 1));
+	/* This firmware reads the QoS Info field as the station sent it, not
+	 * in the layout that the other chips are given.
+	 */
+	pcmd->qos_info = sta->uapsd_queues |
+			 (sta->max_sp << IEEE80211_WMM_IE_STA_QOSINFO_SP_SHIFT);
 	pcmd->wds = cpu_to_le32(wds);
 
 	if (mwl_hif_exec_cmd(hw, HOSTCMD_CMD_SET_NEW_STN))
