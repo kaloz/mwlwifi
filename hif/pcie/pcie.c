@@ -1003,7 +1003,11 @@ static void pcie_tx_account(struct mwl_priv *priv,
 	index = acnt_tx->rate_tbl_index;
 	type = acnt_tx->type;
 
-	if (!rate_info)
+	/* The rate of a station is the one of its data: the firmware sends
+	 * its block ack requests at a legacy rate.
+	 */
+	if (!rate_info ||
+	    !ieee80211_is_data_present(acnt_tx->hdr.wh.frame_control))
 		return;
 	sta_info->tx_rate_info = rate_info;
 
