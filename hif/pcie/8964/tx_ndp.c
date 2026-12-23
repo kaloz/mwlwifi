@@ -601,7 +601,13 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 		    ieee80211_is_probe_resp(wh->frame_control))
 			tx_que_priority = PROBE_RESPONSE_TXQNUM;
 		else {
-			if ((
+			/* mac80211 has encrypted a protected management
+			 * frame (IEEE80211_KEY_FLAG_SW_MGMT_TX): the queue of
+			 * a station would encrypt it again.
+			 */
+			if ((!mesh_data &&
+			     ieee80211_has_protected(wh->frame_control)) ||
+			    (
 			    mwl_vif && (mwl_vif->macid == SYSADPT_NUM_OF_AP) &&
 			    (!ieee80211_has_protected(wh->frame_control) ||
 			    (ieee80211_has_protected(wh->frame_control) &&

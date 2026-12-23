@@ -903,6 +903,33 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 			break;
 		}
 
+		/* The 88W8964 firmware encrypts data frames only: mac80211
+		 * encrypts protected management frames, and they go out on the
+		 * management queue, which the firmware sends as it gets it.
+		 */
+		if (priv->chip_type == MWL8964 &&
+		    (encr_type == ENCR_TYPE_CCMP ||
+		     encr_type == ENCR_TYPE_CCMP_256 ||
+		     encr_type == ENCR_TYPE_GCMP ||
+		     encr_type == ENCR_TYPE_GCMP_256)) {
+			u64 pn = 11;
+
+			key->flags |= IEEE80211_KEY_FLAG_SW_MGMT_TX;
+
+			/* The two number their packets each on its own. That
+			 * is all that tells two frames apart in the nonce of
+			 * GCMP: start those of mac80211 out of reach. And an
+			 * action frame with the number 11 starts like a TIM
+			 * frame (category 11, action 0), in which the hardware
+			 * writes the time: start after it.
+			 */
+			if (encr_type == ENCR_TYPE_GCMP ||
+			    encr_type == ENCR_TYPE_GCMP_256)
+				pn |= BIT_ULL(47);
+			if (atomic64_read(&key->tx_pn) < pn)
+				atomic64_set(&key->tx_pn, pn);
+		}
+
 		rc = mwl_fwcmd_update_encryption_enable(hw, vif, addr,
 							encr_type);
 		if (rc)
