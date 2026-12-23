@@ -372,8 +372,8 @@ static bool pcie_rx_trim_amsdu(struct sk_buff *skb)
 
 static inline void pcie_rx_process_slow_data(struct mwl_priv *priv,
 					     struct sk_buff *skb,
-					     bool bad_mic, u8 signal, __le16 qos,
-					     bool truncated)
+					     u32 ctrl_case, u8 signal,
+					     __le16 qos, bool truncated)
 {
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 	struct ieee80211_rx_status *status;
@@ -416,9 +416,13 @@ static inline void pcie_rx_process_slow_data(struct mwl_priv *priv,
 	status->freq = ieee80211_channel_to_frequency(
 		priv->hw->conf.chandef.chan->hw_value, status->band);
 
-	if (bad_mic)
+	/* A frame for none of our stations comes as it was on the air: were it
+	 * marked as decrypted, a TKIP client would check the Michael code of the
+	 * encrypted data, and report an attack.
+	 */
+	if (ctrl_case == RXRING_CASE_SLOW_BAD_MIC) {
 		status->flag |= RX_FLAG_MMIC_ERROR;
-	else {
+	} else if (ctrl_case != RXRING_CASE_SLOW_PROMISC) {
 		if (ieee80211_has_protected(wh->frame_control)) {
 			bool hw_crypto = false;
 
@@ -651,7 +655,7 @@ int pcie_rx_poll_ndp(struct napi_struct *napi, int budget)
 				signal = FIELD_GET(RXINFO_RSSI_X,
 						   le32_to_cpu(rx_info->rssi_x));
 				pcie_rx_process_slow_data(priv, psk_buff,
-							  bad_mic, signal,
+							  ctrl_case, signal,
 							  rx_info->qos_ctrl,
 							  ctrl & RXRING_CTRL_TRUNC);
 			} else {
