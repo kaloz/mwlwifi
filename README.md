@@ -1,132 +1,248 @@
 # mwlwifi
-mac80211 driver for the Marvell 88W8x64 802.11ac chip
 
-## Building mwlwifi With OpenWrt/LEDE
-[See building for OpenWrt](docs/OPENWRT.md)
+Linux mac80211 driver for Marvell's 802.11ac chips 88W8864, 88W8964, 88W8897 and 88W8997 on PCIe.
+The first two are the main radios of the Linksys WRT1200AC, WRT1900AC, WRT1900ACS, WRT3200ACM and
+WRT32X.
 
+> **This branch is a draft ([#434](https://github.com/kaloz/mwlwifi/pull/434)).  On a WRT1900AC
+> there is a good chance that it does not work as it is:** this revision has not run on an 88W8864
+> yet, the chip of the WRT1200AC, WRT1900AC and WRT1900ACS.  Earlier revisions have.
 
-### Special Considerations
-* After driver 10.3.0.17-20160603, [MAX-MPDU-7991] should be removed from vht_capab command of hostapd.
+## What works on which chip
 
-* Hostpad must include the following commit for 160 MHz operation:
-    ```
-    commit 03a72eacda5d9a1837a74387081596a0d5466ec1
-    Author: Jouni Malinen <jouni@qca.qualcomm.com>
-    Date:   Thu Dec 17 18:39:19 2015 +0200
-    
-    VHT: Add an interoperability workaround for 80+80 and 160 MHz channels
+| | 88W8864 | 88W8964 | 88W8897 | 88W8997 |
+|---|---|---|---|---|
+| Routers in OpenWrt | WRT1200AC, WRT1900AC v1 and v2, WRT1900ACS | WRT3200ACM, WRT32X | none | none |
+| Firmware | the [open one](#open-firmware), or Marvell's | Marvell's, or the [open one](#open-firmware) | Marvell's | Marvell's |
+| 802.11s mesh, encrypted by the chip | **mesh ready** with the open firmware | **mesh ready** with the open firmware | no | never tried |
+| Access points, client, WDS | yes | yes | never tried | never tried |
+| Widest channel | 80 MHz | 160 MHz | 80 MHz | 80 MHz |
+| Encrypted by the chip | WEP, TKIP, CCMP | WEP, TKIP, CCMP, CCMP-256, GCMP, GCMP-256 | WEP, TKIP, CCMP | WEP, TKIP, CCMP |
+| Beacons built by mac80211 | with the open firmware | with the open firmware | no | no |
 
-    Number of deployed 80 MHz capable VHT stations that do not support 80+80
-    and 160 MHz bandwidths seem to misbehave when trying to connect to an AP
-    that advertises 80+80 or 160 MHz channel bandwidth in the VHT Operation
-    element. To avoid such issues with deployed devices, modify the design
-    based on newly proposed IEEE 802.11 standard changes.
+"Never tried" means that nobody working on this branch owns the chip: the code is compiled, nothing
+more.
 
-    This allows poorly implemented VHT 80 MHz stations to connect with the
-    AP in 80 MHz mode. 80+80 and 160 MHz capable stations need to support
-    the new workaround mechanism to allow full bandwidth to be used.
-    However, there are more or less no impacted station with 80+80/160
-    capability deployed.
+### Limits
 
-    Signed-off-by: Jouni Malinen jouni@qca.qualcomm.com
+**All chips.**  A radio has one channel at a time: its access points, its meshes and its client
+share it.  A radio takes 16 interfaces, of which at most four meshes and one client.  TKIP is held
+to 54 Mbit/s by the 802.11n standard, and deprecated.
 
-    Note: After hostapd package 2016-06-15, this commit is already included.
-    ```
+**88W8864.**  The firmware in this tree is the open one.  Marvell's still works, without the mesh: see
+[how to go back to it](#go-back-to-marvells-or-compare).  An open firmware older than 7.2.240.14 is
+refused.  No 160 MHz and no MU-MIMO.
 
-* In order to let STA mode to support 160 MHz operation, mac80211 package should be 2016-10-08 or later.
+**88W8964.**  With Marvell's firmware, the one in this tree, a mesh interface is refused: that
+firmware takes the group frames of a mesh peer for those of a foreign network.  With the open
+one a radio takes up to 18 mesh peers; its clients use the same places, so that a radio with many
+clients takes fewer.  With both firmwares:
 
-* WiFi device does not use HT rates when using TKIP as the encryption cipher. If you want to have good performance, please use AES only.
+- the transmit power comes from the calibration data of the router, a setting made with `iw` or LuCI
+  changes nothing;
+- an interface added while others are in use may stop their reception until they start again: seen now
+  and then with an address of the router's own range, as OpenWrt gives them, always with a foreign one;
+- the RTS threshold has no effect on aggregates, and the 5 GHz radio does not work with a single
+  antenna;
+- the number of antennas is the one of the device tree: `iw phy set antenna` is not supported;
+- there is no MU-MIMO: the firmware can send to several clients at once, but the driver makes no
+  group of them;
+- radar detection is not proven: the test bench has no radar.
 
-* DTS parameters for mwlwifi driver (pcie@X,0):
-    ```sh
-    #Disable 2g band
-    marvell,2ghz = <0>;
+With Marvell's firmware, renewing the pairwise key of a client (`wpa_ptk_rekey`, off by default)
+stops its traffic; the open firmware corrects that from 9.3.240.6 on.
 
-    #Disable 5g band
-    marvell,5ghz = <0>;
-    
-    #Specify antenna number, default is 4x4. For WRT1200AC, you must set these values to 2x2.
-    marvell,chainmask = <4 4>;
-    
-    #Specify external power table. If your device needs external power table, you must provide the power table via this parameter, otherwise the Tx power will be pretty low.
-    marvell,powertable
-    ```
+**88W8897.**  Marvell's firmware only.  A mesh interface is refused.
 
-    To see if your device needs/accepts an external power table or not, run the following:
-    ```sh
-    cat /sys/kernel/debug/ieee80211/phy0/mwlwifi/info
-    ```
-    
-    You should see a line in the results which looks like the following:
-    ```sh
-    power table loaded from dts: no
-    ```
+**88W8997.**  Marvell's firmware only.  The driver accepts a mesh interface, as it always has.
 
-    If it is "no", it does not allow you to load external power table (for newer devices due to FCC regulations). If it is "yes", you must provide power table in DTS file (for older devices).
+## Open firmware
 
-* Changing interrupt to different CPU cores:
-    ```sh
-    #Use CPU0:
-    echo 1 > /proc/irq/irq number of phy0 or phy1/smp_affinity
+The 88W8864 and the 88W8964 each have an open-source firmware (GPL-2.0), that anyone can read, build
+and change:
 
-    #Use CPU1:
-    echo 2 > /proc/irq/irq number of phy0 or phy1/smp_affinity
-    ```
+| Chip | Source | In this tree |
+|---|---|---|
+| 88W8864 | [88w8864-open](https://github.com/jbsky/88w8864-open), 7.2.240.x | yes, `bin/firmware/88W8864.bin` |
+| 88W8964 | [88w8964-open](https://github.com/jbsky/88w8964-open), 9.3.240.x | no, `bin/firmware/88W8964.bin` is Marvell's |
 
-* Note for DFS of WRT3200ACM (88W8964):
+The driver finds out by itself which one it runs:
 
-    All WRT3200ACM devices are programmed with device power table. Mwlwifi driver will base on region code to set country code for your device and it will not allow you to change country code. There are another wifi (phy2) on WRT3200ACM which is not mwlwifi. It will allow you to change country code. Under this case, country code setting will be conflicted and it will let DFS can't work.
+```sh
+dmesg | grep -E 'firmware version|beacons built'
+```
 
-    There are two ways to resolve this problem:
-    * Please don't change country code and let mwlwifi set it for you.
-    * Remove phy2. Under this case, even though you change country code, mwlwifi will reject it. Because phy2 is not existed, country code setting won't be conflicted. To do this, run the following commands (for OpenWrt/LEDE):
-    
-        ```sh
-        opkg remove kmod-mwifiex-sdio
-        opkg remove mwifiex-sdio-firmware
-        reboot
-        ```
+To change the firmware, replace `/lib/firmware/mwlwifi/88W8x64.bin`, then switch the router off and
+on again: a reboot does not reset the radios.
 
-    The better way is let mwlwifi set country code for you.
+### Go back to Marvell's, or compare
 
-## Replacing mwlwifi on a Current OpenWrt/LEDE Build
+The driver takes both.  On an 88W8864, Marvell's 7.2.9.27 is in the original driver:
 
-1. Establish a symbolic link to your working mwlwifi directory with current mwlwifi package name under directory "dl":
-    ```sh
-    ls -l mwlwifi*
-    ```
+```sh
+cd /lib/firmware/mwlwifi && cp 88W8864.bin /root/88W8864-open.bin &&
+wget -O 88W8864.bin https://github.com/kaloz/mwlwifi/raw/50ffca0/bin/firmware/88W8864.bin && sync
+```
 
-    You should see something like the following:
-    ```sh
-    lrwxrwxrwx 1 dlin dlin      48  mwlwifi-10.3.2.0-20170110 -> /home/dlin/home2/projects/github/mwlwifi
+Then switch the router off and on again.  `dmesg | grep 'beacons built'` now says `by the firmware`,
+and a mesh interface does not start.  To return to the open one, copy the file back.
 
-    -rw-r--r-- 1 dlin dlin 4175136  mwlwifi-10.3.2.0-20170110.tar.xz
-    ```
+## Install
 
-2. Back up original mwlwifi package and tar your working mwlwifi to replace original mwlwifi package:
+Ready-made OpenWrt packages, with the way back to OpenWrt's own:
+[openwrt-mwlwifi](https://github.com/jbsky/openwrt-mwlwifi).
 
-    ```sh
-    tar Jcvf mwlwifi-10.3.2.0-20170110.tar.xz mwlwifi-10.3.2.0-20170110/.
-    ```
+To build this tree, see [docs/OPENWRT.md](docs/OPENWRT.md).
 
-3. You can use `make V=s` to build the whole image or `make V=s package/kernel/mwlwifi/compile` to build mwlwifi package. The generated whole image or mwlwifi package can be found under directory "bin".
+## Configure
 
-Due to package version being the same as previous one, you need to add option `--force-reinstall` when you use `opkg` to update mwlwifi package on your device.
+### A mesh in OpenWrt
 
-## Monitor interface for debug
+The `wpad-basic` package that OpenWrt installs has no mesh.  Replace it with `wpad-mesh-mbedtls`, then
+in `/etc/config/wireless`:
 
-1. Create moinitor interface mon0:
-    ```sh
-    iw wlan0/wlan1 interface add mon0 type monitor
-    ifconfig mon0 up
-    ```
+```
+config wifi-iface 'mesh0'
+	option device 'radio0'
+	option network 'lan'
+	option mode 'mesh'
+	option mesh_id 'my-mesh'
+	option encryption 'sae'
+	option key 'a long passphrase'
+```
 
-2. Use tcpdump to dump dhcp packets:
-    ```sh
-    tcpdump -vvvi mon0 -n port 67 and port 68
-    ```
+All the nodes need the same `mesh_id`, key, channel and width.
 
-3. Use tcpdump to dump icmp packets:
-    ```sh
-    tcpdump -vvvi mon0 icmp
-    ```
+### Country and DFS on the WRT3200ACM and WRT32X
+
+These routers carry their region in their calibration data.  The driver sets the country from it and
+refuses another one.  Their third radio belongs to another driver, mwifiex, and may ask for another
+country: the two then disagree, Linux keeps no radar rules, and no access point starts on a DFS
+channel.  `iw reg get` shows it: `country 98: DFS-UNSET`.  Give the third radio the same country, in
+`/etc/modules.d/mwifiex-sdio`, then reboot:
+
+```
+mwifiex reg_alpha2=FR
+mwifiex_sdio
+```
+
+### Ciphers
+
+With TKIP and WEP the 802.11n and 802.11ac rates are not used.  Choose CCMP (AES) or better.
+
+### Device tree
+
+In the PCIe node of the radio:
+
+| Property | Use |
+|---|---|
+| `marvell,2ghz = <0>;` | no 2.4 GHz |
+| `marvell,5ghz = <0>;` | no 5 GHz |
+| `marvell,chainmask = <2 2>;` | antennas for transmission and reception, 4 and 4 by default; the WRT1200AC needs 2 and 2 |
+| `marvell,powertable { ... };` | power table, for the older devices that have none in their calibration data |
+
+## Look inside
+
+Each radio has a directory `/sys/kernel/debug/ieee80211/phy*/mwlwifi/`:
+
+| File | Content |
+|---|---|
+| `hostcmd_stats` | the commands sent to the firmware, those it refused and those it did not answer |
+| `vif`, `sta`, `ampdu` | interfaces, stations and aggregation sessions |
+| `tx_status`, `rx_status` | state of the queues, counters of reception |
+| `tx_hist`, `ba_hist` | rates used, losses in the aggregates |
+
+On an 88W8964 do not read `info` while the radio is in use: it stops the radio until the next power
+cycle.
+
+A monitor interface shows what is on the air:
+
+```sh
+iw phy phy0 interface add mon0 type monitor
+ip link set mon0 up
+tcpdump -i mon0 -n
+```
+
+## Report a problem
+
+Give the router, the version of OpenWrt, what you tried, and the output of
+
+```sh
+dmesg | grep -E 'mwlwifi|ieee80211 phy'
+cat /sys/kernel/debug/ieee80211/phy*/mwlwifi/hostcmd_stats
+```
+
+## Thanks
+
+To **David Lin**, who wrote this driver at Marvell and published it, with **Jinhua**; and to **Imre Kaloz**,
+who has hosted and maintained it since.
+
+<p>
+<a href="https://github.com/yuhhaurlin"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/4169364&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="David Lin" title="David Lin"></a>
+<a href="https://github.com/zjhmarvell"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/37920266&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Jinhua" title="Jinhua"></a>
+<a href="https://github.com/kaloz"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/7490166&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Imre Kaloz" title="Imre Kaloz"></a>
+</p>
+
+To everyone whose code is in it.
+
+<p>
+<a href="https://github.com/a-a-ron-t"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/30362351&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Aaron Thompson" title="Aaron Thompson"></a>
+<a href="https://github.com/AjkayAlan"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/14236618&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Alan Kay" title="Alan Kay"></a>
+<a href="https://github.com/ingamedeo"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/3995857&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Amedeo Baragiola" title="Amedeo Baragiola"></a>
+<a href="https://github.com/andersk"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/26471&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Anders Kaseorg" title="Anders Kaseorg"></a>
+<a href="https://github.com/pesa1234"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/6216993&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Andrea Pesaresi" title="Andrea Pesaresi"></a>
+<a href="https://github.com/bmork"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/953872&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Bjørn Mork" title="Bjørn Mork"></a>
+<a href="https://github.com/borkra"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/20702552&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Boris Krasnovskiy" title="Boris Krasnovskiy"></a>
+<a href="https://github.com/gpiszczek"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/733317&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Grzegorz Piszczek" title="Grzegorz Piszczek"></a>
+<a href="https://github.com/jeolives"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/13980564&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Jose Olivera" title="Jose Olivera"></a>
+<a href="https://github.com/nhed"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/513759&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Nevo Hed" title="Nevo Hed"></a>
+<a href="https://github.com/LGA1150"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/9155358&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Qingfang Deng" title="Qingfang Deng"></a>
+<a href="https://github.com/seragh"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/22872241&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Ralph Sennhauser" title="Ralph Sennhauser"></a>
+<a href="https://github.com/robimarko"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/1360816&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Robert Marko" title="Robert Marko"></a>
+<a href="https://github.com/neheb"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/2918873&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Rosen Penev" title="Rosen Penev"></a>
+<a href="https://github.com/schm0"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/34918286&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="schm0" title="schm0"></a>
+<a href="https://github.com/BrainSlayer"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/7693971&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Sebastian Gottschall" title="Sebastian Gottschall"></a>
+<a href="https://github.com/stklcode"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/12963621&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Stefan Kalscheuer" title="Stefan Kalscheuer"></a>
+<a href="https://github.com/stuwilkins"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/1297941&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Stuart B. Wilkins" title="Stuart B. Wilkins"></a>
+</p>
+
+To everyone who proposed changes or published patches for it.
+
+<p>
+<a href="https://github.com/rauar"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/1025455&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Alex Rau" title="Alex Rau"></a>
+<a href="https://github.com/Ansuel"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/20289090&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Christian Marangi" title="Christian Marangi"></a>
+<a href="https://github.com/thagabe"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/4410726&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Gabe Rodriguez" title="Gabe Rodriguez"></a>
+<a href="https://github.com/hauke"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/78494&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Hauke Mehrtens" title="Hauke Mehrtens"></a>
+<a href="https://github.com/hdiniz"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/5448927&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Henrique" title="Henrique"></a>
+<a href="https://github.com/leifdavisson"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/8397918&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Leif Davisson" title="Leif Davisson"></a>
+<a href="https://github.com/luinix"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/832161&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Luis Rivas Vañó" title="Luis Rivas Vañó"></a>
+<a href="https://github.com/mzaferyahsi"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/4150565&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="M. Zafer Yahsi" title="M. Zafer Yahsi"></a>
+<a href="https://github.com/mmilburn"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/3363087&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Mark" title="Mark"></a>
+<a href="https://github.com/iitalics"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/1772927&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Milo" title="Milo"></a>
+<a href="https://github.com/patrikx3"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/4770180&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="patrikx3" title="patrikx3"></a>
+<a href="https://github.com/notnyt"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/1365428&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Rob Mosher" title="Rob Mosher"></a>
+<a href="https://github.com/TheBlackPitcher"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/15467947&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Robert Peerenboom" title="Robert Peerenboom"></a>
+<a href="https://github.com/rmandrad"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/5370860&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Rudy Andram" title="Rudy Andram"></a>
+<a href="https://github.com/mrkmrtns"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/17471530&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="TheHumanoid" title="TheHumanoid"></a>
+<a href="https://github.com/tiagogaspar8"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/39808643&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Tiago Gaspar" title="Tiago Gaspar"></a>
+</p>
+
+To those who tested the open firmware or kept asking for a mesh.
+
+<p>
+<a href="https://github.com/stklcode"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/12963621&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Stefan Kalscheuer" title="Stefan Kalscheuer"></a>
+<a href="https://github.com/rauar"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/1025455&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Alex Rau" title="Alex Rau"></a>
+<a href="https://github.com/dmascord"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/1801667&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Damien Mascord" title="Damien Mascord"></a>
+<a href="https://github.com/mikysal78"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/7560278&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Michele Salerno" title="Michele Salerno"></a>
+<a href="https://github.com/belzebub40k"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/915117&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="belzebub40k" title="belzebub40k"></a>
+<a href="https://github.com/giig1967g"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/21318099&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="giig1967g" title="giig1967g"></a>
+<a href="https://github.com/olimpiumarius"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/34411358&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="olimpiumarius" title="olimpiumarius"></a>
+</p>
+
+And to all who report problems and answer questions, here and in OpenWrt.
+
+## License
+
+The driver is under the GNU General Public License, version 2: see the head of each file.  Marvell's
+firmware images in `bin/firmware` come with their own terms, `bin/firmware/Marvell_license.txt`.
+The open 88W8864 firmware is under the GPL-2.0.
