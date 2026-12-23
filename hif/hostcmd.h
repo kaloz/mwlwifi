@@ -780,8 +780,17 @@ struct peer_info_sc4 {
 	/* 0:20Mhz, 1:40Mhz, 2:80Mhz, 3:160 or 80+80Mhz */
 	u8 vht_rx_channel_width;
 	struct retry_cnt_qos retry_cnt_qos;
-	u8 assoc_rssi;
+	u8 assoc_rssi;               /* SC4_RATE_START_ */
 } __packed;
+
+/* The firmware starts the rate control of a station by its signal in -dBm: at
+ * the fastest rate below 70, half way up from 70 on, a quarter from 80 on.
+ * From the fastest one, a distant station gets almost nothing for 1 to 3 s
+ * after each association. From half way up, a close one is at full speed
+ * 0.2 s later. The signal the radio reports tells them apart too badly
+ * (-62 and -64 dBm for 750 and 330 Mbit/s): start all of them half way.
+ */
+#define SC4_RATE_START_HALF	70
 
 struct hostcmd_cmd_set_new_stn_sc4 {
 	struct hostcmd_header cmd_hdr;

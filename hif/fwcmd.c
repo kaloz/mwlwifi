@@ -1971,6 +1971,7 @@ int mwl_fwcmd_set_new_stn_add_sc4(struct ieee80211_hw *hw,
 		pcmd->peer_info.vht_rx_channel_width = sta->deflink.bandwidth;
 	}
 
+	pcmd->peer_info.assoc_rssi = SC4_RATE_START_HALF;
 	pcmd->is_qos_sta = sta->wme;
 	/* This firmware reads the QoS Info field as the station sent it, not
 	 * in the layout that the other chips are given.
