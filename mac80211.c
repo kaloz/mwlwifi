@@ -468,6 +468,38 @@ static void mwl_mac80211_update_wsc_ie(struct ieee80211_hw *hw,
 	dev_kfree_skb_any(skb);
 }
 
+static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
+				enum set_key_cmd cmd_param,
+				struct ieee80211_vif *vif,
+				struct ieee80211_sta *sta,
+				struct ieee80211_key_conf *key);
+
+static void mwl_mac80211_set_own_key(struct ieee80211_hw *hw,
+				     struct ieee80211_vif *vif,
+				     struct ieee80211_sta *sta,
+				     struct ieee80211_key_conf *key, void *data)
+{
+	if (!sta)
+		mwl_mac80211_set_key(hw, SET_KEY, vif, NULL, key);
+}
+
+/* The 88W8964 firmware has one group key per BSS slot, and looks for the slot
+ * by the address of the BSS, which it learns when the BSS starts. So the group
+ * key of a mesh, given before the start, was ignored, and the one of a BSS that
+ * stopped after another BSS had started stayed in the slot: an open BSS that got
+ * the slot next sent its group frames with it. Start with an empty slot, then
+ * give the keys that the BSS already has.
+ */
+static void mwl_mac80211_start_keys(struct ieee80211_hw *hw,
+				    struct ieee80211_vif *vif)
+{
+	struct ieee80211_key_conf any = { .cipher = WLAN_CIPHER_SUITE_CCMP };
+
+	mwl_dev_get_vif(vif)->group_encr_type = 0;
+	mwl_fwcmd_encryption_remove_key(hw, vif, vif->addr, &any);
+	ieee80211_iter_keys(hw, vif, mwl_mac80211_set_own_key, NULL);
+}
+
 static void mwl_mac80211_bss_info_changed_ap(struct ieee80211_hw *hw,
 					     struct ieee80211_vif *vif,
 					     struct ieee80211_bss_conf *info,
@@ -544,6 +576,8 @@ static void mwl_mac80211_bss_info_changed_ap(struct ieee80211_hw *hw,
 
 	if (changed & BSS_CHANGED_BEACON_ENABLED) {
 		mwl_fwcmd_bss_start(hw, vif, info->enable_beacon);
+		if (info->enable_beacon && priv->chip_type == MWL8964)
+			mwl_mac80211_start_keys(hw, vif);
 		/* The AP can be stopped and started again with another
 		 * configuration on the same interface, as OpenWrt's
 		 * "wifi reload" does. Give the firmware the new beacon then.
@@ -582,6 +616,33 @@ static void mwl_mac80211_configure_filter(struct ieee80211_hw *hw,
 	*total_flags &= FIF_ALLMULTI | FIF_BCN_PRBRESP_PROMISC;
 }
 
+/* The 88W8964 firmware removes every key of an address, whatever the index, and
+ * from then on the frames of that slot go out in the clear. So a key that
+ * encrypts what we send stays until the next one replaces it: the group key of
+ * a BSS, or the pairwise key of a station, which goes away with the station.
+ *
+ * Returns where to keep the type of encryption that its slot got, NULL for any
+ * other key.
+ */
+static u8 *mwl_mac80211_kept_key(struct mwl_priv *priv,
+				 struct ieee80211_vif *vif,
+				 struct ieee80211_sta *sta,
+				 struct ieee80211_key_conf *key)
+{
+	bool pairwise = key->flags & IEEE80211_KEY_FLAG_PAIRWISE;
+
+	if (priv->chip_type != MWL8964 ||
+	    key->cipher == WLAN_CIPHER_SUITE_WEP40 ||
+	    key->cipher == WLAN_CIPHER_SUITE_WEP104)
+		return NULL;
+
+	if (sta)
+		return pairwise ? &mwl_dev_get_sta(sta)->encr_type : NULL;
+	if (pairwise || vif->type == NL80211_IFTYPE_STATION)
+		return NULL;
+	return &mwl_dev_get_vif(vif)->group_encr_type;
+}
+
 static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 				enum set_key_cmd cmd_param,
 				struct ieee80211_vif *vif,
@@ -594,6 +655,7 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 	int rc = 0;
 	u8 encr_type;
 	u8 *addr;
+	u8 *kept;
 
 	mwl_vif = mwl_dev_get_vif(vif);
 	addr = sta ? sta->addr : vif->addr;
@@ -626,6 +688,8 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 
 	if (sta && mwl_dev_get_sta(sta)->fw_removed)
 		return 0;
+
+	kept = mwl_mac80211_kept_key(priv, vif, sta, key);
 
 	if (cmd_param == SET_KEY) {
 		switch (key->cipher) {
@@ -685,21 +749,29 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 			break;
 		}
 
-		rc = mwl_fwcmd_update_encryption_enable(hw, vif, addr,
-							encr_type);
-		if (rc)
-			return rc;
+		/* This command also puts the packet number back to 0. While the
+		 * old key is in use, that would use its numbers twice.
+		 */
+		if (!kept || *kept != encr_type) {
+			rc = mwl_fwcmd_update_encryption_enable(hw, vif, addr,
+								encr_type);
+			if (rc)
+				return rc;
+		}
 		rc = mwl_fwcmd_encryption_set_key(hw, vif, addr, key);
 		if (rc)
 			return rc;
 
+		if (kept)
+			*kept = encr_type;
 		mwl_vif->is_hw_crypto_enabled = true;
 		if (sta) {
 			sta_info = mwl_dev_get_sta(sta);
 			sta_info->is_key_set = true;
 		}
 	} else {
-		rc = mwl_fwcmd_encryption_remove_key(hw, vif, addr, key);
+		if (!kept)
+			rc = mwl_fwcmd_encryption_remove_key(hw, vif, addr, key);
 		/* Group keys come and go with rekeying while the pairwise key
 		 * stays in use. WEP keys aren't marked as pairwise.
 		 */

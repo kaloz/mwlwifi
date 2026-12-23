@@ -411,6 +411,8 @@ struct mwl_vif {
 	u8 sta_mac[ETH_ALEN];        /* Station mac address */
 	/* A flag to indicate is HW crypto is enabled for this bssid */
 	bool is_hw_crypto_enabled;
+	/* 88W8964: type of encryption that the slot of this BSS got */
+	u8 group_encr_type;
 	/* 88W8964 mesh interface that was given a key */
 	bool mesh_secured;
 	/* Indicate if this is station mode */
@@ -501,6 +503,8 @@ struct mwl_sta {
 	struct mwl_tx_ba_hist ba_hist;
 	bool is_amsdu_allowed;
 	bool is_key_set;
+	/* 88W8964: type of encryption that the slot of this station got */
+	u8 encr_type;
 	/* for amsdu aggregation */
 	struct {
 		spinlock_t amsdu_lock;   /* for amsdu */
