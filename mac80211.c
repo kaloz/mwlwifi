@@ -492,7 +492,7 @@ static int mwl_mac80211_add_interface(struct ieee80211_hw *hw,
 	case NL80211_IFTYPE_AP:
 	case NL80211_IFTYPE_MESH_POINT:
 		if (vif->type == NL80211_IFTYPE_MESH_POINT &&
-		    priv->chip_type != MWL8964)
+		    priv->chip_type != MWL8964 && !priv->open_fw)
 			return -EPERM;
 		macids_supported = priv->ap_macids_supported;
 		break;
@@ -624,6 +624,7 @@ static int mwl_mac80211_config(struct ieee80211_hw *hw, int radio_idx,
 	struct mwl_priv *priv = hw->priv;
 	struct ieee80211_conf *conf = &hw->conf;
 	int rc;
+	struct mwl_vif *mwl_vif;
 
 	wiphy_debug(hw->wiphy, "change: 0x%x\n", changed);
 
@@ -662,6 +663,17 @@ static int mwl_mac80211_config(struct ieee80211_hw *hw, int radio_idx,
 	if (rc)
 		return rc;
 	mwl_mgmt_rate_update(hw, true);
+
+	/* The BSS registration of the 88W8864 must follow the channel set:
+	 * send it again on the next beacon change.
+	 */
+	if (priv->open_fw) {
+		scoped_guard(spinlock_bh, &priv->vif_lock) {
+			list_for_each_entry(mwl_vif, &priv->vif_list, list)
+				mwl_vif->set_beacon = false;
+		}
+	}
+
 	rc = mwl_fwcmd_max_tx_power(hw, conf, 0);
 	if (rc)
 		return rc;
@@ -908,7 +920,8 @@ static int mwl_mac80211_renew_sta(struct ieee80211_hw *hw,
 	int stnid;
 	int rc;
 
-	stnid = utils_assign_stnid(priv, mwl_vif->macid, sta->aid);
+	stnid = utils_assign_stnid(priv, mwl_vif->macid, sta->aid,
+				   priv->stnid_num);
 	if (!stnid) {
 		wiphy_warn(hw->wiphy, "no station ID to renew %pM\n",
 			   sta->addr);
@@ -962,12 +975,13 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 	mwl_vif = mwl_dev_get_vif(vif);
 	addr = sta ? sta->addr : vif->addr;
 
-	/* The 88W8964 firmware takes group frames from a mesh peer for
+	/* The stock 88W8964 firmware takes group frames from a mesh peer for
 	 * another network's: it neither decrypts them nor passes them on
 	 * whole, so path discovery and broadcasts can't work in a secured
 	 * mesh. Refuse its peers in sta_state() instead.
 	 */
-	if (priv->chip_type == MWL8964 && vif->type == NL80211_IFTYPE_MESH_POINT) {
+	if (priv->chip_type == MWL8964 && vif->type == NL80211_IFTYPE_MESH_POINT &&
+	    !mwl_mesh_hw_crypto(priv)) {
 		if (cmd_param == SET_KEY && !mwl_vif->mesh_secured) {
 			mwl_vif->mesh_secured = true;
 			wiphy_warn(hw->wiphy, "secured mesh is not supported, only open mesh\n");
@@ -1017,6 +1031,13 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 			else
 				encr_type = ENCR_TYPE_CCMP;
 
+			/* The 88W8964 firmware numbers the packets. Not
+			 * mac80211 too, even in a mesh, whose data goes out
+			 * with its header: it would announce its own count,
+			 * which includes the management frames, to a new peer,
+			 * and the peer would drop our group frames as replays
+			 * until they get there.
+			 */
 			if (priv->chip_type != MWL8964)
 				key->flags |= IEEE80211_KEY_FLAG_GENERATE_IV;
 			/* The 88W8964 firmware encrypts data frames only:
@@ -1053,16 +1074,34 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 			break;
 		}
 
-		/* Once the key of a station is replaced, the firmware passes
-		 * its frames on the slow path only, until the station is
-		 * added again.
+		/* Once the key of a station is replaced, Marvell's firmware
+		 * passes its frames on the slow path only, until the station
+		 * is added again.
 		 */
-		if (sta && kept && *kept && vif->type == NL80211_IFTYPE_AP) {
+		if (!mwl_sc4_open_fw(priv, 0) && sta && kept && *kept &&
+		    vif->type == NL80211_IFTYPE_AP) {
 			rc = mwl_mac80211_renew_sta(hw, vif, sta);
 			if (rc)
 				return rc;
 		}
 
+		/* a mesh peer's group key needs a key slot of its own: reserve
+		 * a station id, so that no station gets that slot */
+		if (priv->open_fw && sta &&
+		    vif->type == NL80211_IFTYPE_MESH_POINT &&
+		    !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE)) {
+			sta_info = mwl_dev_get_sta(sta);
+			if (!sta_info->grp_stnid)
+				sta_info->grp_stnid =
+					utils_assign_stnid(priv, mwl_vif->macid,
+							   sta->aid ? : 1,
+							   priv->stnid_num);
+			/* Without a slot, the key would go to the one of the
+			 * BSS: leave it to mac80211.
+			 */
+			if (!sta_info->grp_stnid)
+				return -ENOSPC;
+		}
 		/* This command also puts the packet number back to 0. While the
 		 * old key is in use, that would use its numbers twice.
 		 */
@@ -1088,6 +1127,14 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 			sta_info->is_key_set = true;
 		}
 	} else {
+		/* Nor does the group key of a mesh peer go before the peer: the
+		 * firmware would remove the pairwise key with it.
+		 */
+		if (sta && vif->type == NL80211_IFTYPE_MESH_POINT &&
+		    mwl_mesh_hw_crypto(priv) &&
+		    !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE))
+			return 0;
+
 		/* The firmware has one group key per BSS and removes it
 		 * whatever the key index. When a group key is renewed,
 		 * mac80211 first removes the old key with the same index,
@@ -1200,8 +1247,10 @@ static void mwl_mac80211_sta_teardown(struct ieee80211_hw *hw,
 	 */
 	synchronize_net();
 
-	if (priv->chip_type != MWL8964)
+	if (priv->chip_type != MWL8964) {
 		utils_free_stnid(priv, sta_info->stnid);
+		utils_free_stnid(priv, sta_info->grp_stnid);
+	}
 	if (vif->type == NL80211_IFTYPE_STATION)
 		utils_free_stnid(priv, sta_info->sta_stnid);
 
@@ -1272,6 +1321,7 @@ static int mwl_mac80211_sta_add(struct ieee80211_hw *hw,
 	struct mwl_vif *mwl_vif;
 	struct wireless_dev *wdev = ieee80211_vif_to_wdev(vif);
 	bool use_4addr = wdev->use_4addr;
+	bool mesh_peer;
 	struct mwl_sta *sta_info;
 	struct ieee80211_key_conf *key;
 	int rc;
@@ -1282,12 +1332,16 @@ static int mwl_mac80211_sta_add(struct ieee80211_hw *hw,
 	mwl_vif = mwl_dev_get_vif(vif);
 	if (vif->type == NL80211_IFTYPE_AP)
 		mwl_mac80211_sta_evict(hw, sta->addr);
-	stnid = utils_assign_stnid(priv, mwl_vif->macid, sta->aid);
+	mesh_peer = vif->type == NL80211_IFTYPE_MESH_POINT &&
+		    mwl_mesh_hw_crypto(priv);
+	stnid = utils_assign_stnid(priv, mwl_vif->macid, sta->aid,
+				   mesh_peer ? MWL_SC4_MESH_MAX_STNID :
+				   priv->stnid_num);
 	if (!stnid)
 		return -EPERM;
 	if (vif->type == NL80211_IFTYPE_STATION) {
 		sta_stnid = utils_assign_stnid(priv, mwl_vif->macid,
-					       sta->aid + 1);
+					       sta->aid + 1, priv->stnid_num);
 		if (!sta_stnid) {
 			utils_free_stnid(priv, stnid);
 			return -EPERM;
@@ -1335,7 +1389,8 @@ static int mwl_mac80211_sta_add(struct ieee80211_hw *hw,
 		 */
 		sta_info->wds_on_authorize =
 			vif->type == NL80211_IFTYPE_STATION && use_4addr;
-		rc = mwl_fwcmd_set_new_stn_add_sc4(hw, vif, sta, 0);
+		rc = mwl_fwcmd_set_new_stn_add_sc4(hw, vif, sta,
+						   mesh_peer ? MESH_MODE : 0);
 	} else
 		rc = mwl_fwcmd_set_new_stn_add(hw, vif, sta);
 

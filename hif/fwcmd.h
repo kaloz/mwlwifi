@@ -49,6 +49,7 @@
 #define MONITOR_START                   3
 
 #define WDS_MODE                        4
+#define MESH_MODE                       7 /* open 88W8964 firmware only */
 
 enum {
 	WL_ANTENNATYPE_RX = 1,
