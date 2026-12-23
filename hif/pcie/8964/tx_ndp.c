@@ -600,7 +600,15 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 		if (ieee80211_is_probe_req(wh->frame_control) ||
 		    ieee80211_is_probe_resp(wh->frame_control))
 			tx_que_priority = PROBE_RESPONSE_TXQNUM;
-		else {
+		else if (k_conf && mwl_vif &&
+			 mwl_vif->type == NL80211_IFTYPE_MESH_POINT &&
+			 is_multicast_ether_addr(wh->addr1)) {
+			/* The firmware never encrypts what is sent on the
+			 * management queue: use the one of the BSS, which has
+			 * the group key.
+			 */
+			tx_que_priority = mwl_vif->macid * SYSADPT_MAX_TID;
+		} else {
 			/* mac80211 has encrypted a protected management
 			 * frame (IEEE80211_KEY_FLAG_SW_MGMT_TX): the queue of
 			 * a station would encrypt it again.
@@ -642,6 +650,16 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 		}
 
 		pcie_tx_encapsulate_frame(priv, skb, k_conf);
+
+		/* The firmware takes the key index of mesh data from the
+		 * CCMP/GCMP header, and writes its packet number there.
+		 */
+		if (mesh_data && k_conf) {
+			struct pcie_dma_data *dma = (void *)skb->data;
+
+			memset(dma->data, 0, k_conf->iv_len);
+			dma->data[3] = BIT(5) | k_conf->keyidx << 6;
+		}
 	} else {
 		tid = qos & 0x7;
 		if (sta && sta->deflink.ht_cap.ht_supported && !eapol_frame &&

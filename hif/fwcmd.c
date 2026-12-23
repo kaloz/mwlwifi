@@ -2445,7 +2445,8 @@ int mwl_fwcmd_set_new_stn_add(struct ieee80211_hw *hw,
 	pcmd->action = cpu_to_le16(HOSTCMD_ACT_STA_ACTION_ADD);
 	pcmd->aid = cpu_to_le16(sta->aid);
 	pcmd->stn_id = cpu_to_le16(sta_info->stnid);
-	if (priv->chip_type == MWL8997)
+	if (priv->chip_type == MWL8997 ||
+	    vif->type == NL80211_IFTYPE_MESH_POINT)
 		pcmd->if_type = cpu_to_le16(vif->type);
 	else
 		pcmd->if_type = cpu_to_le16(1);
@@ -2898,9 +2899,16 @@ int mwl_fwcmd_encryption_set_key(struct ieee80211_hw *hw,
 	else {
 		action = ENCR_ACTION_TYPE_SET_GROUP_KEY;
 		if (vif->type == NL80211_IFTYPE_MESH_POINT &&
-		    !ether_addr_equal(mwl_vif->bssid, addr))
+		    !ether_addr_equal(mwl_vif->bssid, addr)) {
+			struct mwl_sta *sta_info = utils_find_sta(priv, addr);
+
 			pcmd->key_param.key_info |=
 				cpu_to_le32(ENCR_KEY_FLAG_RXGROUPKEY);
+			if (sta_info && sta_info->grp_stnid)
+				pcmd->key_param.key_info |=
+					cpu_to_le32(sta_info->grp_stnid <<
+						    ENCR_KEY_FLAG_GRP_STNID_SHIFT);
+		}
 	}
 
 	switch (key->cipher) {

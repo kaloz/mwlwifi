@@ -301,7 +301,11 @@ static inline void pcie_tx_skb(struct mwl_priv *priv, int desc_num,
 	dma_data = (struct pcie_dma_data *)tx_skb->data;
 	wh = &dma_data->wh;
 
-	if (tx_info->flags & IEEE80211_TX_INTFL_DONT_ENCRYPT)
+	/* a mesh frame without a hardware key (BIP management: the MMIE is
+	 * mac80211's) must not be encrypted by the firmware */
+	if ((tx_info->flags & IEEE80211_TX_INTFL_DONT_ENCRYPT) ||
+	    (!k_conf && tx_info->control.vif &&
+	     tx_info->control.vif->type == NL80211_IFTYPE_MESH_POINT))
 		tx_desc->flags |= PCIE_TX_WCB_FLAGS_DONT_ENCRYPT;
 	if (tx_info->flags & IEEE80211_TX_CTL_NO_CCK_RATE)
 		tx_desc->flags |= PCIE_TX_WCB_FLAGS_NO_CCK_RATE;

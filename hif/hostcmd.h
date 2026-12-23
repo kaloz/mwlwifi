@@ -153,6 +153,8 @@
 #define ENCR_KEY_FLAG_TXGROUPKEY                0x00000004
 #define ENCR_KEY_FLAG_PAIRWISE                  0x00000008
 #define ENCR_KEY_FLAG_TSC_VALID                 0x00000040
+/* open firmware: station id whose key slot takes a mesh peer's group key */
+#define ENCR_KEY_FLAG_GRP_STNID_SHIFT           8
 #define ENCR_KEY_FLAG_WEP_TXKEY                 0x01000000
 #define ENCR_KEY_FLAG_MICKEY_VALID              0x02000000
 

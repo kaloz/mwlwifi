@@ -94,14 +94,15 @@ static inline int utils_tid_to_ac(u8 tid)
 	return -1;
 }
 
-static inline int utils_assign_stnid(struct mwl_priv *priv, int macid, u16 aid)
+static inline int utils_assign_stnid(struct mwl_priv *priv, int macid, u16 aid,
+				     int max)
 {
 	int stnid;
 	int i;
 
 	spin_lock_bh(&priv->stnid_lock);
 	stnid = priv->available_stnid;
-	if (stnid >= priv->stnid_num) {
+	if (stnid >= max) {
 		spin_unlock_bh(&priv->stnid_lock);
 		return 0;
 	}
