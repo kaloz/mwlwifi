@@ -187,6 +187,16 @@ struct mwl_hw_data {
 	unsigned char mac_addr[ETH_ALEN]; /* well known -> AA:BB:CC:DD:EE:FF */
 };
 
+/* The open-source 88W8964 firmware announces itself as 9.3.240.x. From patch
+ * level 1 on, a station can be added as a mesh peer, with its own group keys.
+ */
+#define MWL_SC4_OPEN_FW_RELEASE		0x0903f000
+#define MWL_SC4_OPEN_FW_MASK		0xfffff000
+#define MWL_SC4_OPEN_FW_MESH		1
+
+/* That firmware only has group key blocks for the first station IDs. */
+#define MWL_SC4_MESH_MAX_STNID		18
+
 struct mwl_ampdu_stream {
 	struct ieee80211_sta *sta;
 	u8 tid;
@@ -543,6 +553,8 @@ struct mwl_sta {
 	struct mwl_vif *mwl_vif;
 	u16 stnid;
 	u16 sta_stnid;
+	u16 grp_stnid;		/* mesh: station id reserved for the key slot of
+				 * the peer's group key */
 	bool wds;
 	/* A 4-address station's AP: switch the firmware entry to WDS once
 	 * the port is authorized, so that EAPOL goes out as 3-address
@@ -620,5 +632,21 @@ void mwl_deinit_hw(struct mwl_priv *priv);
 
 /* Defined in mac80211.c. */
 extern const struct ieee80211_ops mwl_mac80211_ops;
+
+/* Whether the 88W8964 runs the open firmware, at this patch level or later. */
+static inline bool mwl_sc4_open_fw(const struct mwl_priv *priv, u32 patch)
+{
+	u32 rel = priv->hw_data.fw_release_num;
+
+	return priv->chip_type == MWL8964 &&
+	       (rel & MWL_SC4_OPEN_FW_MASK) == MWL_SC4_OPEN_FW_RELEASE &&
+	       (rel & ~MWL_SC4_OPEN_FW_MASK) >= patch;
+}
+
+/* Whether the firmware encrypts and decrypts the frames of a mesh. */
+static inline bool mwl_mesh_hw_crypto(const struct mwl_priv *priv)
+{
+	return mwl_sc4_open_fw(priv, MWL_SC4_OPEN_FW_MESH);
+}
 
 #endif /* _CORE_H_ */

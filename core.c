@@ -151,10 +151,10 @@ static const struct ieee80211_iface_combination ap_if_comb = {
 				BIT(NL80211_CHAN_WIDTH_160),
 };
 
-/* The 88W8864 and 88W8897 firmware builds the header of data frames
- * itself and has no mesh control field, so peering works but no data
- * passes. The 88W8964 sends mesh data as raw frames instead (open mesh
- * only).
+/* The Marvell firmware of the 88W8864 and 88W8897 builds the header of
+ * data frames itself and has no mesh control field, so peering works but
+ * no data passes. The 88W8964 sends mesh data as raw frames instead, and
+ * the open firmware of the 88W8864 supports mesh.
  */
 static const struct ieee80211_iface_limit ap_if_limits_no_mesh[] = {
 	{ .max = SYSADPT_NUM_OF_AP, .types = BIT(NL80211_IFTYPE_AP) },
@@ -1110,7 +1110,8 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	hw->wiphy->interface_modes = 0;
 	hw->wiphy->interface_modes |= BIT(NL80211_IFTYPE_AP);
 	hw->wiphy->interface_modes |= BIT(NL80211_IFTYPE_STATION);
-	if (priv->chip_type == MWL8997 || priv->chip_type == MWL8964) {
+	if (priv->chip_type == MWL8997 || priv->chip_type == MWL8964 ||
+	    priv->open_fw) {
 #if defined(CPTCFG_MAC80211_MESH) || defined(CONFIG_MAC80211_MESH)
 		hw->wiphy->interface_modes |= BIT(NL80211_IFTYPE_MESH_POINT);
 #endif
