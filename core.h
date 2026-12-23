@@ -195,6 +195,10 @@ struct mwl_tx_pwr_tbl {
 #define MWL_SC4_OPEN_FW_RELEASE	0x0903f000
 #define MWL_SC4_OPEN_FW_MASK	0xfffff000
 #define MWL_SC4_OPEN_FW_MESH	1
+/* From patch level 2 on, it sends the beacon that mac80211 built as is, with
+ * its own TIM, since it buffers the frames of dozing stations itself.
+ */
+#define MWL_SC4_OPEN_FW_BEACON	2
 
 /* That firmware only has group key blocks for the first station IDs. */
 #define MWL_SC4_MESH_MAX_STNID	18
@@ -617,6 +621,12 @@ static inline bool mwl_sc4_open_fw(const struct mwl_priv *priv, u32 patch)
 static inline bool mwl_sc4_mesh(const struct mwl_priv *priv)
 {
 	return mwl_sc4_open_fw(priv, MWL_SC4_OPEN_FW_MESH);
+}
+
+/* Whether the firmware takes whole beacons from mac80211. */
+static inline bool mwl_host_beacon(const struct mwl_priv *priv)
+{
+	return mwl_sc4_open_fw(priv, MWL_SC4_OPEN_FW_BEACON);
 }
 
 #endif /* _CORE_H_ */

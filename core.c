@@ -906,6 +906,7 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	}
 	wiphy_info(hw->wiphy, "beacons built by %s\n", priv->open_fw ?
 		   "mac80211 (open firmware), per-frame tx status from the firmware" :
+		   mwl_host_beacon(priv) ? "mac80211 (open firmware)" :
 		   "the firmware");
 
 	/* With the open firmware, mac80211 builds the beacons (and so the

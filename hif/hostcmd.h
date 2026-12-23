@@ -82,6 +82,7 @@
 #define HOSTCMD_CMD_GET_FW_REGION_CODE_SC4      0x118A
 #define HOSTCMD_CMD_GET_DEVICE_PWR_TBL_SC4      0x118B
 #define HOSTCMD_CMD_SET_RTS_RETRY	        0x119A
+#define HOSTCMD_CMD_SET_HOST_BEACON             0x11a0
 #define HOSTCMD_CMD_QUIET_MODE                  0x1201
 #define HOSTCMD_CMD_CORE_DUMP_DIAG_MODE         0x1202
 #define HOSTCMD_CMD_802_11_SLOT_TIME_MWL8997    0x1203
@@ -1301,6 +1302,19 @@ struct hostcmd_cmd_mcast_cts {
 
 /* HOSTCMD_CMD_SET_WDS_MODE */
 /* HOSTCMD_CMD_SET_NO_ACK */
+/* HOSTCMD_CMD_SET_HOST_BEACON: the body of a beacon frame, from the timestamp
+ * on. The firmware puts its own TIM in place of the one in there. No body: the
+ * firmware goes back to the beacon it builds itself.
+ */
+#define MWL_HOST_BEACON_MAX_LEN 0x230
+
+struct hostcmd_cmd_set_host_beacon {
+	struct hostcmd_header cmd_hdr;
+	__le16 len;
+	__le16 reserved;
+	u8 body[MWL_HOST_BEACON_MAX_LEN];
+} __packed;
+
 /* HOSTCMD_CMD_SET_NO_STEER */
 struct hostcmd_cmd_basic_cmd {
 	struct hostcmd_header cmd_hdr;
