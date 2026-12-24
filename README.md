@@ -193,67 +193,9 @@ cat /sys/kernel/debug/ieee80211/phy*/mwlwifi/hostcmd_stats
 To **David Lin**, who wrote this driver at Marvell and published it, with **Jinhua**; and to **Imre Kaloz**,
 who has hosted and maintained it since.
 
-<p>
-<a href="https://github.com/yuhhaurlin"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/4169364&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="David Lin" title="David Lin"></a>
-<a href="https://github.com/zjhmarvell"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/37920266&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Jinhua" title="Jinhua"></a>
-<a href="https://github.com/kaloz"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/7490166&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Imre Kaloz" title="Imre Kaloz"></a>
-</p>
-
 To everyone whose code is in it.
 
-<p>
-<a href="https://github.com/a-a-ron-t"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/30362351&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Aaron Thompson" title="Aaron Thompson"></a>
-<a href="https://github.com/AjkayAlan"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/14236618&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Alan Kay" title="Alan Kay"></a>
-<a href="https://github.com/ingamedeo"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/3995857&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Amedeo Baragiola" title="Amedeo Baragiola"></a>
-<a href="https://github.com/andersk"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/26471&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Anders Kaseorg" title="Anders Kaseorg"></a>
-<a href="https://github.com/pesa1234"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/6216993&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Andrea Pesaresi" title="Andrea Pesaresi"></a>
-<a href="https://github.com/bmork"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/953872&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Bjørn Mork" title="Bjørn Mork"></a>
-<a href="https://github.com/borkra"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/20702552&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Boris Krasnovskiy" title="Boris Krasnovskiy"></a>
-<a href="https://github.com/gpiszczek"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/733317&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Grzegorz Piszczek" title="Grzegorz Piszczek"></a>
-<a href="https://github.com/jeolives"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/13980564&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Jose Olivera" title="Jose Olivera"></a>
-<a href="https://github.com/nhed"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/513759&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Nevo Hed" title="Nevo Hed"></a>
-<a href="https://github.com/LGA1150"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/9155358&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Qingfang Deng" title="Qingfang Deng"></a>
-<a href="https://github.com/seragh"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/22872241&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Ralph Sennhauser" title="Ralph Sennhauser"></a>
-<a href="https://github.com/robimarko"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/1360816&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Robert Marko" title="Robert Marko"></a>
-<a href="https://github.com/neheb"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/2918873&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Rosen Penev" title="Rosen Penev"></a>
-<a href="https://github.com/schm0"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/34918286&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="schm0" title="schm0"></a>
-<a href="https://github.com/BrainSlayer"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/7693971&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Sebastian Gottschall" title="Sebastian Gottschall"></a>
-<a href="https://github.com/stklcode"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/12963621&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Stefan Kalscheuer" title="Stefan Kalscheuer"></a>
-<a href="https://github.com/stuwilkins"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/1297941&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Stuart B. Wilkins" title="Stuart B. Wilkins"></a>
-</p>
-
-To everyone who proposed changes or published patches for it.
-
-<p>
-<a href="https://github.com/rauar"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/1025455&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Alex Rau" title="Alex Rau"></a>
-<a href="https://github.com/Ansuel"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/20289090&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Christian Marangi" title="Christian Marangi"></a>
-<a href="https://github.com/thagabe"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/4410726&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Gabe Rodriguez" title="Gabe Rodriguez"></a>
-<a href="https://github.com/hauke"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/78494&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Hauke Mehrtens" title="Hauke Mehrtens"></a>
-<a href="https://github.com/hdiniz"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/5448927&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Henrique" title="Henrique"></a>
-<a href="https://github.com/leifdavisson"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/8397918&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Leif Davisson" title="Leif Davisson"></a>
-<a href="https://github.com/luinix"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/832161&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Luis Rivas Vañó" title="Luis Rivas Vañó"></a>
-<a href="https://github.com/mzaferyahsi"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/4150565&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="M. Zafer Yahsi" title="M. Zafer Yahsi"></a>
-<a href="https://github.com/mmilburn"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/3363087&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Mark" title="Mark"></a>
-<a href="https://github.com/iitalics"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/1772927&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Milo" title="Milo"></a>
-<a href="https://github.com/patrikx3"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/4770180&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="patrikx3" title="patrikx3"></a>
-<a href="https://github.com/notnyt"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/1365428&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Rob Mosher" title="Rob Mosher"></a>
-<a href="https://github.com/TheBlackPitcher"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/15467947&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Robert Peerenboom" title="Robert Peerenboom"></a>
-<a href="https://github.com/rmandrad"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/5370860&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Rudy Andram" title="Rudy Andram"></a>
-<a href="https://github.com/mrkmrtns"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/17471530&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="TheHumanoid" title="TheHumanoid"></a>
-<a href="https://github.com/tiagogaspar8"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/39808643&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Tiago Gaspar" title="Tiago Gaspar"></a>
-</p>
-
-To those who tested the open firmware or kept asking for a mesh.
-
-<p>
-<a href="https://github.com/stklcode"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/12963621&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Stefan Kalscheuer" title="Stefan Kalscheuer"></a>
-<a href="https://github.com/rauar"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/1025455&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Alex Rau" title="Alex Rau"></a>
-<a href="https://github.com/dmascord"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/1801667&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Damien Mascord" title="Damien Mascord"></a>
-<a href="https://github.com/mikysal78"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/7560278&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Michele Salerno" title="Michele Salerno"></a>
-<a href="https://github.com/belzebub40k"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/915117&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="belzebub40k" title="belzebub40k"></a>
-<a href="https://github.com/giig1967g"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/21318099&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="giig1967g" title="giig1967g"></a>
-<a href="https://github.com/olimpiumarius"><img src="https://images.weserv.nl/?url=avatars.githubusercontent.com/u/34411358&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="olimpiumarius" title="olimpiumarius"></a>
-</p>
+[![Contributors](https://contrib.rocks/image?repo=kaloz/mwlwifi)](https://github.com/kaloz/mwlwifi/graphs/contributors)
 
 And to all who report problems and answer questions, here and in OpenWrt.
 
