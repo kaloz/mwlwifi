@@ -4,16 +4,22 @@ Linux mac80211 driver for Marvell's 802.11ac chips 88W8864, 88W8964, 88W8897 and
 The first two are the main radios of the Linksys WRT1200AC, WRT1900AC, WRT1900ACS, WRT3200ACM and
 WRT32X.
 
-> **This branch is a draft ([#434](https://github.com/kaloz/mwlwifi/pull/434)).  On a WRT1900AC
-> there is a good chance that it does not work as it is:** this revision has not run on an 88W8864
-> yet, the chip of the WRT1200AC, WRT1900AC and WRT1900ACS.  Earlier revisions have.
+Those two chips each have an **open-source firmware**, built from source:
+[88w8864-open](https://github.com/jbsky/88w8864-open) and
+[88w8964-open](https://github.com/jbsky/88w8964-open).  With them the driver has an 802.11s mesh that
+the chip encrypts; see [the two open firmwares](#the-two-open-firmwares).
+
+> **This branch is a draft ([#434](https://github.com/kaloz/mwlwifi/pull/434)).  On a WRT1900AC, keep a
+> way back:** it ran on a v1, for a few minutes at a time only,
+> after a warm restart: encrypted meshes, access point and 5 GHz client worked.  A start after a power
+> cut, Marvell's firmware and radar channels are still to be tried there with this revision.
 
 ## What works on which chip
 
 | | 88W8864 | 88W8964 | 88W8897 | 88W8997 |
 |---|---|---|---|---|
 | Routers in OpenWrt | WRT1200AC, WRT1900AC v1 and v2, WRT1900ACS | WRT3200ACM, WRT32X | none | none |
-| Firmware | the [open one](#open-firmware), or Marvell's | Marvell's, or the [open one](#open-firmware) | Marvell's | Marvell's |
+| Firmware | the [open one](#the-two-open-firmwares), or Marvell's | Marvell's, or the [open one](#the-two-open-firmwares) | Marvell's | Marvell's |
 | 802.11s mesh, encrypted by the chip | **mesh ready** with the open firmware | **mesh ready** with the open firmware | no | never tried |
 | Access points, client, WDS | yes | yes | never tried | never tried |
 | Widest channel | 80 MHz | 160 MHz | 80 MHz | 80 MHz |
@@ -60,15 +66,18 @@ stops its traffic; the open firmware corrects that from 9.3.240.6 on.
 
 **88W8997.**  Marvell's firmware only.  The driver accepts a mesh interface, as it always has.
 
-## Open firmware
+## The two open firmwares
 
 The 88W8864 and the 88W8964 each have an open-source firmware (GPL-2.0), that anyone can read, build
-and change:
+(`make`) and change.  A pipeline builds them on every push and checks the image bit for bit.
 
-| Chip | Source | In this tree |
+| | 88W8864 | 88W8964 |
 |---|---|---|
-| 88W8864 | [88w8864-open](https://github.com/jbsky/88w8864-open), 7.2.240.x | yes, `bin/firmware/88W8864.bin` |
-| 88W8964 | [88w8964-open](https://github.com/jbsky/88w8964-open), 9.3.240.x | no, `bin/firmware/88W8964.bin` is Marvell's |
+| Source | [88w8864-open](https://github.com/jbsky/88w8864-open), 7.2.240.x | [88w8964-open](https://github.com/jbsky/88w8964-open), 9.3.240.x |
+| Routers | WRT1200AC, WRT1900AC, WRT1900ACS | WRT3200ACM, WRT32X |
+| What it brings | a mesh encrypted by the chip; beacons and power save of the clients by mac80211 | a mesh encrypted by the chip; beacons by mac80211; traffic goes on when a pairwise key is renewed |
+| Still Marvell's | tables of the hardware | tables of the hardware, and the microcode of the radio, which the build reads from Marvell's file |
+| In this tree | yes, `bin/firmware/88W8864.bin` | no, `bin/firmware/88W8964.bin` is Marvell's |
 
 The driver finds out by itself which one it runs:
 
@@ -219,4 +228,4 @@ And to **Claude** (Anthropic), with whom jbsky wrote the open firmwares and much
 
 The driver is under the GNU General Public License, version 2: see the head of each file.  Marvell's
 firmware images in `bin/firmware` come with their own terms, `bin/firmware/Marvell_license.txt`.
-The open 88W8864 firmware is under the GPL-2.0.
+The two open firmwares are under the GPL-2.0, the tables of the hardware under Marvell's terms.
