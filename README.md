@@ -45,9 +45,10 @@ clients takes fewer.  With both firmwares:
 - the RTS threshold has no effect on aggregates, and the 5 GHz radio does not work with a single
   antenna;
 - the number of antennas is the one of the device tree: `iw phy set antenna` is not supported;
-- there is no MU-MIMO: the firmware can send to several clients at once, but the driver makes no
-  group of them.  Tried: a client that announces MU-MIMO without decoding it (seen with a MediaTek
-  MT7986) receives nothing once in a group, so that it cannot simply be turned on;
+- MU-MIMO is not turned on.  The firmware can send to two clients at once, and does with two that
+  decode it.  Measured with a group made by hand: 0 to 9 % more with one stream per client, 13 % less
+  with two and one, and the firmware refuses a group of clients with more.  A client that announces
+  MU-MIMO without decoding it (seen with a MediaTek MT7986) receives nothing once in a group;
 - radar detection: the detector is on by itself on radar channels, and an access point leaves its
   channel when it reports a radar.  This was shown with pulses written where the chip notes the ones
   it receives: the test bench has no radar, reception by the antenna is not proven.
@@ -116,6 +117,13 @@ config wifi-iface 'mesh0'
 
 All the nodes need the same `mesh_id`, key, channel and width.
 
+A mesh works on a radar (DFS) channel too, after the 60 seconds of listening, but prefer channels 36 to
+48, which need none.  A channel switch asked on one node is announced and the others follow (tried
+with an ath10k neighbour, both ways).  After a radar it is different: with European rules the new
+channel may be one that needs listening first, and such a switch cannot be announced.  The node leaves
+alone.  OpenWrt picks the same new channel on every node of a mesh, so that the nodes that heard the
+radar meet again there; one that did not hear it stays behind.
+
 ### Country and DFS on the WRT3200ACM and WRT32X
 
 These routers carry their region in their calibration data.  The driver sets the country from it and
@@ -128,6 +136,11 @@ channel.  `iw reg get` shows it: `country 98: DFS-UNSET`.  Give the third radio 
 mwifiex reg_alpha2=FR
 mwifiex_sdio
 ```
+
+`FR` is for a router whose region code is 30, as the European ones.  The country has to be the one the
+driver took from the router, even where you live in another country of the same region.  `dmesg | grep
+'region code'` gives the code: 10 is `US`, 20 `CA`, 30 and 32 `FR`, 31 `ES`, 40 `JP`, 80 `TW`, 81 `AU`,
+90 `CN`.  When `iw reg get` already shows that country, there is nothing to do.
 
 ### Ciphers
 
