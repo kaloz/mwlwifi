@@ -375,7 +375,11 @@ static int mwl_mac80211_config(struct ieee80211_hw *hw, int radio_idx,
 		mwl_fwcmd_set_apmode(hw, AP_MODE_11AC);
 		mwl_fwcmd_set_linkadapt_cs_mode(hw, LINK_CS_STATE_AUTO);
 
-		if (conf->radar_enabled)
+		/* Not conf->radar_enabled: recent kernels set it once the
+		 * channel is set, and do not say so.
+		 */
+		if (cfg80211_chandef_dfs_required(hw->wiphy, &conf->chandef,
+						  NL80211_IFTYPE_AP) > 0)
 			mwl_fwcmd_set_radar_detect(hw, MONITOR_START);
 		else
 			mwl_fwcmd_set_radar_detect(hw, STOP_DETECT_RADAR);
