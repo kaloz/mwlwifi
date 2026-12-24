@@ -580,7 +580,8 @@ static irqreturn_t pcie_isr_8864(struct ieee80211_hw *hw)
 			napi_schedule(&pcie_priv->napi);
 		}
 
-		if (int_status & MACREG_A2HRIC_BIT_RADAR_DETECT) {
+		if ((int_status & MACREG_A2HRIC_BIT_RADAR_DETECT) &&
+		    hw->conf.radar_enabled) {
 			wiphy_info(hw->wiphy, "radar detected by firmware\n");
 			ieee80211_radar_detected(hw, NULL);
 		}
@@ -622,7 +623,8 @@ static irqreturn_t pcie_isr_8997(struct ieee80211_hw *hw)
 			napi_schedule(&pcie_priv->napi);
 		}
 
-		if (int_status & MACREG_A2HRIC_BIT_RADAR_DETECT) {
+		if ((int_status & MACREG_A2HRIC_BIT_RADAR_DETECT) &&
+		    hw->conf.radar_enabled) {
 			wiphy_info(hw->wiphy, "radar detected by firmware\n");
 			ieee80211_radar_detected(hw, NULL);
 		}
@@ -1103,7 +1105,8 @@ static irqreturn_t pcie_isr_ndp(struct ieee80211_hw *hw)
 			}
 		}
 
-		if (int_status & MACREG_A2HRIC_NEWDP_DFS) {
+		if ((int_status & MACREG_A2HRIC_NEWDP_DFS) &&
+		    hw->conf.radar_enabled) {
 			wiphy_info(hw->wiphy, "radar detected by firmware\n");
 			ieee80211_radar_detected(hw, NULL);
 		}

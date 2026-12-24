@@ -46,8 +46,11 @@ clients takes fewer.  With both firmwares:
   antenna;
 - the number of antennas is the one of the device tree: `iw phy set antenna` is not supported;
 - there is no MU-MIMO: the firmware can send to several clients at once, but the driver makes no
-  group of them;
-- radar detection is not proven: the test bench has no radar.
+  group of them.  Tried: a client that announces MU-MIMO without decoding it (seen with a MediaTek
+  MT7986) receives nothing once in a group, so that it cannot simply be turned on;
+- radar detection: the detector is on by itself on radar channels, and an access point leaves its
+  channel when it reports a radar.  This was shown with pulses written where the chip notes the ones
+  it receives: the test bench has no radar, reception by the antenna is not proven.
 
 With Marvell's firmware, renewing the pairwise key of a client (`wpa_ptk_rekey`, off by default)
 stops its traffic; the open firmware corrects that from 9.3.240.6 on.
