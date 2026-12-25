@@ -135,7 +135,8 @@ What changed since the last version: [CHANGELOG.md](CHANGELOG.md).
 Ready-made OpenWrt packages, with the way back to OpenWrt's own:
 [openwrt-mwlwifi](https://github.com/jbsky/openwrt-mwlwifi).
 
-To build this tree, see [docs/OPENWRT.md](docs/OPENWRT.md).
+To build this tree, see [docs/OPENWRT.md](docs/OPENWRT.md).  On a PC with Ubuntu or Linux Mint,
+where nobody has tried it with a card yet: [docs/LINUX.md](docs/LINUX.md).
 
 ## Configure
 

@@ -16,6 +16,9 @@ mwlwifi-objs			+= hif/pcie/8964/rx_ndp.o
 
 ccflags-y += -I$(src)
 
+# the kernel that runs here, unless told otherwise
+KDIR ?= /lib/modules/$(shell uname -r)/build
+
 all:
 	$(MAKE) -C $(KDIR) M=$(PWD)
 
