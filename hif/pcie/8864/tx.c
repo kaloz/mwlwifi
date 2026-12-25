@@ -461,7 +461,10 @@ struct sk_buff *pcie_tx_do_amsdu(struct mwl_priv *priv,
 		pcie_tx_prepare_info(priv, 0, tx_info);
 		ieee80211_tx_status_skb(priv->hw, tx_skb);
 	}
-	if (amsdu->num > SYSADPT_AMSDU_FRAGMENT_THRESHOLD) {
+	/* Another frame like this one would not fit: do not wait for it. */
+	if (amsdu->num > SYSADPT_AMSDU_FRAGMENT_THRESHOLD ||
+	    amsdu->skb->len + amsdu->pad + len + ETH_HLEN >
+	    sta_info->amsdu_ctrl.amsdu_allow_size) {
 		amsdu->num = 0;
 		return amsdu->skb;
 	}
