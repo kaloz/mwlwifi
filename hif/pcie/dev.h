@@ -659,6 +659,7 @@ struct pcie_priv {
 	struct pcie_desc_data desc_data[PCIE_NUM_OF_DESC_DATA];
 	/* number of descriptors owned by fw at any one time */
 	int fw_desc_cnt[PCIE_NUM_OF_DESC_DATA];
+	bool tx_doorbell; /* the TX work gave the firmware frames */
 
 	/* new data path */
 	struct pcie_desc_data_ndp desc_data_ndp;

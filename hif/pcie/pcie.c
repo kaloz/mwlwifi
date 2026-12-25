@@ -307,8 +307,6 @@ static int pcie_init_8864(struct ieee80211_hw *hw)
 	rc = pcie_init_napi(pcie_priv, pcie_rx_poll_napi);
 	if (rc)
 		return rc;
-	pcie_priv->txq_limit = PCIE_TX_QUEUE_LIMIT;
-	pcie_priv->txq_wake_threshold = PCIE_TX_WAKE_Q_THRESHOLD;
 	pcie_priv->recv_limit = PCIE_RECEIVE_LIMIT;
 
 	rc = pcie_8864_tx_init(hw);
@@ -391,7 +389,8 @@ static void pcie_get_info(struct ieee80211_hw *hw, struct seq_file *s)
 		   pcie_priv->iobase0);
 	seq_printf(s, "iobase1: %p\n",
 		   pcie_priv->iobase1);
-	seq_printf(s, "tx limit: %u\n", pcie_priv->txq_limit);
+	if (pcie_priv->txq_limit)
+		seq_printf(s, "tx limit: %u\n", pcie_priv->txq_limit);
 	seq_printf(s, "rx limit: %d\n", pcie_priv->recv_limit);
 }
 
@@ -719,6 +718,7 @@ static struct mwl_hif_ops pcie_hif_ops_8864 = {
 	.download_firmware     = pcie_download_firmware,
 	.timer_routine         = pcie_timer_routine,
 	.tx_xmit               = pcie_8864_tx_xmit,
+	.wake_tx_queue         = pcie_8864_wake_tx_queue,
 	.tx_del_pkts_via_vif   = pcie_8864_tx_del_pkts_via_vif,
 	.tx_del_pkts_via_sta   = pcie_8864_tx_del_pkts_via_sta,
 	.tx_del_ampdu_pkts     = pcie_8864_tx_del_ampdu_pkts,
