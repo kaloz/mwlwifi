@@ -29,7 +29,7 @@
 #include <net/page_pool/helpers.h>
 
 #define PCIE_DRV_NAME    KBUILD_MODNAME
-#define PCIE_DRV_VERSION "10.4.11.0"
+#define PCIE_DRV_VERSION "10.5.0.0"
 
 #define PCIE_MIN_BYTES_HEADROOM   64
 #define PCIE_RX_HEADROOM          (NET_SKB_PAD + PCIE_MIN_BYTES_HEADROOM)
