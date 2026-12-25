@@ -307,6 +307,7 @@ static int pcie_init_8864(struct ieee80211_hw *hw)
 	rc = pcie_init_napi(pcie_priv, pcie_rx_poll_napi);
 	if (rc)
 		return rc;
+	pcie_priv->tx_target_us = TX_RING_TARGET_US;
 	pcie_priv->recv_limit = PCIE_RECEIVE_LIMIT;
 
 	rc = pcie_8864_tx_init(hw);
@@ -574,10 +575,16 @@ static void pcie_irq_disable(struct ieee80211_hw *hw)
 static void pcie_timer_routine(struct ieee80211_hw *hw)
 {
 	struct mwl_priv *priv = hw->priv;
+	struct pcie_priv *pcie_priv = priv->hif.priv;
 	struct mwl_ampdu_stream *stream;
 	struct mwl_sta *sta_info;
 	struct mwl_tx_info *tx_stats;
 	u8 i;
+
+	if (READ_ONCE(pcie_priv->tx_waits)) {
+		WRITE_ONCE(pcie_priv->tx_waits, false);
+		pcie_schedule_tx(pcie_priv);
+	}
 
 	if (jiffies - priv->jiffies_ampdu < CHECK_BA_TRAFFIC_TIME)
 		return;

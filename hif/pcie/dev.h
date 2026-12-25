@@ -157,6 +157,13 @@ struct pcie_tx_hndl {
 	struct pcie_tx_desc *pdesc;
 	struct pcie_tx_hndl *pnext;
 	u16 txs_cookie;              /* 0: no status requested, else cookie + 1 */
+	u32 air_us;                  /* 88W8864: its part of pcie_tx_ring.us */
+};
+
+/* 88W8864: what a ring holds, under tx_desc_lock */
+struct pcie_tx_ring {
+	u32 us;                      /* how long it takes on the air, about */
+	u64 since;                   /* us: when a frame last came back */
 };
 
 /* per-frame TX status from the open-source 88W8864 firmware (open_fw): the
@@ -322,6 +329,11 @@ struct pcie_dma_data {
 #define TX_INFLIGHT_MAX        256
 #define TX_INFLIGHT_MAX_STOCK  512
 #define TX_POLL_US             1000 /* TX done ring poll while busy */
+
+/* 88W8864: the frames in each ring take that long on the air, without the waits
+ * between them.  That is two aggregates, one being sent and one ready.
+ */
+#define TX_RING_TARGET_US      10000
 
 /* RateCode usage notes:
  * * General
@@ -646,6 +658,7 @@ struct pcie_priv {
 	u32 txq_limit;
 	u32 txq_wake_threshold;
 	u32 tx_inflight_max;   /* 88W8964: frames handed to the firmware */
+	u32 tx_target_us;      /* 88W8864: how long those in a ring may last */
 	/* 88W8964: mac80211 may have frames the firmware had no room for */
 	bool tx_txq_waiting;
 	bool is_tx_done_schedule;
@@ -659,6 +672,8 @@ struct pcie_priv {
 	struct pcie_desc_data desc_data[PCIE_NUM_OF_DESC_DATA];
 	/* number of descriptors owned by fw at any one time */
 	int fw_desc_cnt[PCIE_NUM_OF_DESC_DATA];
+	struct pcie_tx_ring tx_ring[PCIE_NUM_OF_DESC_DATA]; /* 88W8864 */
+	bool tx_waits; /* 88W8864: a ring got no more for now */
 	bool tx_doorbell; /* the TX work gave the firmware frames */
 
 	/* new data path */

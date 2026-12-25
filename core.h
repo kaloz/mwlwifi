@@ -596,6 +596,9 @@ struct mwl_sta {
 	} ____cacheline_aligned_in_smp;
 	struct mwl_tx_hist tx_hist;
 	u32 tx_rate_info;
+	/* 88W8864, for the airtime */
+	struct ieee80211_tx_rate tx_last_rate;
+	u32 tx_frame_us;	/* that of a frame, on average */
 	u16 rx_format;
 	u16 rx_nss;
 	u16 rx_bw;

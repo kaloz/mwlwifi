@@ -163,6 +163,7 @@ static void pcie_tx_ring_cleanup(struct mwl_priv *priv)
 	for (num = 0; num < PCIE_NUM_OF_DESC_DATA; num++) {
 		ieee80211_purge_tx_queue(priv->hw, &pcie_priv->txq[num]);
 		pcie_priv->fw_desc_cnt[num] = 0;
+		pcie_priv->tx_ring[num].us = 0;
 
 		desc = &pcie_priv->desc_data[num];
 
@@ -269,6 +270,21 @@ static void pcie_txs_request(struct mwl_priv *priv,
 	tx_desc->reserved = cpu_to_le16(1 | (c << 8));
 }
 
+/* About how long a frame will take on the air, us. */
+static u32 pcie_tx_estimate(struct mwl_priv *priv, struct ieee80211_hdr *wh,
+			    int len)
+{
+	struct ieee80211_sta *sta;
+	u32 us = 0;
+
+	guard(rcu)();
+	sta = ieee80211_find_sta_by_ifaddr(priv->hw, wh->addr1, wh->addr2);
+	if (sta)
+		us = mwl_dev_get_sta(sta)->tx_frame_us;
+
+	return us ?: len * 8 / 6 + 1; /* not known yet: 6 Mbit/s */
+}
+
 static inline void pcie_tx_skb(struct mwl_priv *priv, int desc_num,
 			       struct sk_buff *tx_skb)
 {
@@ -277,6 +293,7 @@ static inline void pcie_tx_skb(struct mwl_priv *priv, int desc_num,
 	struct pcie_tx_ctrl *tx_ctrl;
 	struct pcie_tx_hndl *tx_hndl = NULL;
 	struct pcie_tx_desc *tx_desc;
+	struct pcie_tx_ring *ring;
 	dma_addr_t dma;
 	u32 flags = 0;
 	int tailpad = 0;
@@ -337,6 +354,13 @@ static inline void pcie_tx_skb(struct mwl_priv *priv, int desc_num,
 	pcie_priv->desc_data[desc_num].pnext_tx_hndl = tx_hndl->pnext;
 	pcie_priv->fw_desc_cnt[desc_num]++;
 	pcie_priv->tx_doorbell = true;
+	ring = &pcie_priv->tx_ring[desc_num];
+	if (!ring->us)
+		ring->since = ktime_to_us(ktime_get());
+	tx_hndl->air_us = pcie_tx_estimate(priv,
+					   &((struct pcie_dma_data *)tx_skb->data)->wh,
+					   tx_skb->len);
+	ring->us += tx_hndl->air_us;
 }
 
 /* Hand a prepared frame to the firmware, or keep it at the head of the driver
@@ -476,6 +500,69 @@ static unsigned int txs_timeout_ms = 500;
 module_param(txs_timeout_ms, uint, 0644);
 MODULE_PARM_DESC(txs_timeout_ms, "report a frame as acknowledged when no tx status came after this delay");
 
+/* The time a unicast data frame took on the air, us.  The firmware does not
+ * tell it, only the rate and the number of attempts, and in an A-MPDU it leaves
+ * most of the latter out.
+ *
+ * It is never 0: mac80211 serves a station that costs nothing before all the
+ * others, for as long as it has frames.
+ */
+static u32 pcie_tx_airtime(struct ieee80211_hw *hw, struct mwl_sta *sta_info,
+			   struct ieee80211_tx_info *info,
+			   struct ieee80211_hdr *wh, int len)
+{
+	struct ieee80211_tx_info known = *info;
+	u32 airtime;
+
+	if (known.status.rates[0].idx >= 0)
+		sta_info->tx_last_rate = known.status.rates[0];
+	else
+		known.status.rates[0] = sta_info->tx_last_rate;
+	known.status.rates[1].idx = -1;
+
+	airtime = ieee80211_calc_tx_airtime(hw, &known, len);
+	if (!airtime)
+		return len * 8 / 6 + 1; /* no rate yet: 6 Mbit/s */
+
+	/* The frames of an A-MPDU share its preamble. */
+	if (ieee80211_is_data_qos(wh->frame_control) &&
+	    (*ieee80211_get_qos_ctl(wh) & IEEE80211_QOS_CTL_ACK_POLICY_MASK) ==
+	    IEEE80211_QOS_CTL_ACK_POLICY_BLOCKACK)
+		airtime -= ieee80211_calc_tx_airtime(hw, &known, 0);
+
+	return max_t(u32, airtime, 1);
+}
+
+/* Report a frame to mac80211, and to its scheduler what it cost. */
+static void pcie_tx_report(struct mwl_priv *priv, struct sk_buff *skb)
+{
+	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
+	struct ieee80211_hdr *wh = (void *)skb->data;
+	struct ieee80211_hw *hw = priv->hw;
+	struct ieee80211_sta *sta;
+	struct mwl_sta *sta_info;
+	u32 airtime;
+	u8 tid;
+
+	if (ieee80211_is_data(wh->frame_control) &&
+	    !is_multicast_ether_addr(wh->addr1)) {
+		guard(rcu)();
+		sta = ieee80211_find_sta_by_ifaddr(hw, wh->addr1, wh->addr2);
+		if (sta) {
+			sta_info = mwl_dev_get_sta(sta);
+			airtime = pcie_tx_airtime(hw, sta_info, info, wh,
+						  skb->len);
+			sta_info->tx_frame_us = sta_info->tx_frame_us ?
+				(7 * sta_info->tx_frame_us + airtime + 7) / 8 :
+				airtime;
+			tid = ieee80211_is_data_qos(wh->frame_control) ?
+				ieee80211_get_tid(wh) : 0;
+			ieee80211_sta_register_airtime(sta, tid, airtime, 0);
+		}
+	}
+	ieee80211_tx_status_skb(hw, skb);
+}
+
 static void pcie_txs_report(struct mwl_priv *priv, struct sk_buff *skb, u32 st)
 {
 	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
@@ -488,9 +575,11 @@ static void pcie_txs_report(struct mwl_priv *priv, struct sk_buff *skb, u32 st)
 			priv->txs_noack++;
 		}
 		if (info->status.rates[0].idx >= 0)
-			info->status.rates[0].count = ((st >> 8) & 0xff) + 1;
+			info->status.rates[0].count =
+				min_t(u32, ((st >> 8) & 0xff) + 1,
+				      IEEE80211_MAX_TX_RETRY);
 	}
-	ieee80211_tx_status_skb(priv->hw, skb);
+	pcie_tx_report(priv, skb);
 }
 
 /* a returned descriptor reports on an earlier frame */
@@ -621,11 +710,14 @@ static void pcie_non_pfu_tx_done(struct mwl_priv *priv)
 			else
 				pcie_tx_prepare_info(priv, 0, info);
 
+			pcie_priv->tx_ring[num].us -= tx_hndl->air_us;
+			pcie_priv->tx_ring[num].since =
+				ktime_to_us(ktime_get());
 			pcie_tx_remove_dma_header(done_skb, qos);
 			if (tx_hndl->txs_cookie)
 				pcie_txs_park(priv, done_skb, tx_hndl->txs_cookie);
 			else
-				ieee80211_tx_status_skb(priv->hw, done_skb);
+				pcie_tx_report(priv, done_skb);
 			tx_hndl->txs_cookie = 0;
 
 			tx_hndl = tx_hndl->pnext;
@@ -903,13 +995,34 @@ static int pcie_tx_prepare(struct ieee80211_hw *hw, struct ieee80211_sta *sta,
 	return index;
 }
 
+/* Whether a ring takes another frame: it holds what goes out in the target
+ * time.  mac80211 chooses the next station when the ring takes a frame, so what
+ * is in it already is not shared, and mac80211 does not count the airtime of a
+ * station that it last served more than 100 ms ago.
+ *
+ * The descriptors come back in order, and the firmware keeps those of a dozing
+ * station.  When none comes back, fill the ring for the others.
+ */
+static bool pcie_tx_ring_room(struct pcie_tx_ring *ring, u32 target_us, u64 now)
+{
+	return !target_us || ring->us < target_us ||
+	       now - ring->since > 2 * target_us;
+}
+
 /* Whether the firmware may get another frame of an AC. */
 static bool pcie_tx_room(struct mwl_priv *priv, int num)
 {
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 
 	guard(spinlock_bh)(&pcie_priv->tx_desc_lock);
-	return pcie_tx_available(priv, num);
+	if (!pcie_tx_available(priv, num))
+		return false;
+	if (pcie_tx_ring_room(&pcie_priv->tx_ring[num], pcie_priv->tx_target_us,
+			      ktime_to_us(ktime_get())))
+		return true;
+	/* pcie_timer_routine() looks again should nothing come back */
+	WRITE_ONCE(pcie_priv->tx_waits, true);
+	return false;
 }
 
 /* Send the A-MSDU of a station that waits for more frames. */
