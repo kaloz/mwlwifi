@@ -1544,6 +1544,25 @@ static int mwl_mac80211_get_survey(struct ieee80211_hw *hw,
 	return 0;
 }
 
+/* For best effort, the firmware of the 88W8864 gives the first A-MPDU queue a
+ * TXOP of 16 ms and the others none, whatever the AC has.  The station that
+ * opened its session first would get most of the air.  Give the queue of a
+ * session the parameters of its AC, as the firmware does for the other TIDs.
+ */
+static void mwl_ampdu_set_edca(struct ieee80211_hw *hw,
+			       const struct mwl_ampdu_stream *stream)
+{
+	struct mwl_priv *priv = hw->priv;
+	const struct ieee80211_tx_queue_params *params =
+		&priv->wmm_params[utils_tid_to_ac(stream->tid)];
+
+	if (mwl_fwcmd_set_edca_params(hw, SYSADPT_TX_WMM_QUEUES + stream->idx,
+				      params->cw_min, params->cw_max,
+				      params->aifs, params->txop))
+		wiphy_warn(hw->wiphy, "failed to set edca of ampdu queue %d\n",
+			   stream->idx);
+}
+
 static int mwl_mac80211_ampdu_action(struct ieee80211_hw *hw,
 				     struct ieee80211_vif *vif,
 				     struct ieee80211_ampdu_params *params)
@@ -1708,6 +1727,8 @@ static int mwl_mac80211_ampdu_action(struct ieee80211_hw *hw,
 					  "ampdu operation error code: %d\n",
 					  rc);
 			} else {
+				if (priv->chip_type == MWL8864)
+					mwl_ampdu_set_edca(hw, stream);
 				spin_lock_bh(&priv->stream_lock);
 				stream->state = AMPDU_STREAM_ACTIVE;
 				sta_info->check_ba_failed[tid] = 0;
