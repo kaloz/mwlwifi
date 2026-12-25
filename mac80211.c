@@ -1766,6 +1766,60 @@ static void mwl_mac80211_sw_scan_complete(struct ieee80211_hw *hw,
 	priv->sw_scanning = false;
 }
 
+/* Where mac80211 tracks the dozing stations, with the open firmware of the
+ * 88W8864, one asks for its frames with a PS-Poll.  mac80211 sends those
+ * that it buffered, but not those left in the TXQs when the station fell
+ * asleep, and it leaves all to the driver while there are any.
+ */
+static void
+mwl_mac80211_release_buffered_frames(struct ieee80211_hw *hw,
+				     struct ieee80211_sta *sta, u16 tids,
+				     int num_frames,
+				     enum ieee80211_frame_release_type reason,
+				     bool more_data)
+{
+	struct ieee80211_tx_control control = { .sta = sta };
+	struct sk_buff *skb = NULL, *next;
+	struct ieee80211_hdr *wh;
+	unsigned long depth;
+	int tid;
+
+	for (tid = 0; tid < IEEE80211_NUM_TIDS && num_frames; tid++) {
+		if (!(tids & BIT(tid)) || !sta->txq[tid])
+			continue;
+
+		while (num_frames &&
+		       (next = ieee80211_tx_dequeue(hw, sta->txq[tid]))) {
+			if (skb)
+				mwl_mac80211_tx(hw, &control, skb);
+			skb = next;
+			num_frames--;
+			IEEE80211_SKB_CB(skb)->flags |=
+				IEEE80211_TX_CTL_NO_PS_BUFFER;
+			wh = (void *)skb->data;
+			wh->frame_control |=
+				cpu_to_le16(IEEE80211_FCTL_MOREDATA);
+		}
+		ieee80211_txq_get_depth(sta->txq[tid], &depth, NULL);
+		more_data |= depth;
+	}
+
+	if (!skb) {
+		ieee80211_sta_eosp(sta);
+		return;
+	}
+
+	/* the last one ends the service period */
+	if (!more_data)
+		wh->frame_control &= ~cpu_to_le16(IEEE80211_FCTL_MOREDATA);
+	if (reason == IEEE80211_FRAME_RELEASE_UAPSD &&
+	    ieee80211_is_data_qos(wh->frame_control))
+		*ieee80211_get_qos_ctl(wh) |= IEEE80211_QOS_CTL_EOSP;
+	IEEE80211_SKB_CB(skb)->flags |= IEEE80211_TX_STATUS_EOSP |
+					IEEE80211_TX_CTL_REQ_TX_STATUS;
+	mwl_mac80211_tx(hw, &control, skb);
+}
+
 struct mwl_rate_mask_iter {
 	struct ieee80211_hw *hw;
 	struct ieee80211_vif *vif;
@@ -1833,6 +1887,7 @@ const struct ieee80211_ops mwl_mac80211_ops = {
 	.sw_scan_complete   = mwl_mac80211_sw_scan_complete,
 	.set_bitrate_mask   = mwl_mac80211_set_bitrate_mask,
 	.wake_tx_queue      = mwl_hif_wake_tx_queue,
+	.release_buffered_frames = mwl_mac80211_release_buffered_frames,
 	.add_chanctx        = ieee80211_emulate_add_chanctx,
 	.remove_chanctx     = ieee80211_emulate_remove_chanctx,
 	.change_chanctx     = ieee80211_emulate_change_chanctx,
