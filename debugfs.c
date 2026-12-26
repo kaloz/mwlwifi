@@ -1463,6 +1463,7 @@ static ssize_t mwl_debugfs_ratetable_read(struct file *file, char __user *ubuf,
 	u32 rate_info;
 	u8 fmt, stbc, bw, sgi, mcs, preamble_gf, power_id, ldpc, bf, ant;
 	int idx, rate, nss;
+	bool found = false;
 	ssize_t ret;
 
 	if (!p)
@@ -1479,10 +1480,16 @@ static ssize_t mwl_debugfs_ratetable_read(struct file *file, char __user *ubuf,
 				   drv_priv);
 		if (priv->ra_aid == sta->aid) {
 			ether_addr_copy(addr, sta->addr);
+			found = true;
 			break;
 		}
 	}
 	spin_unlock_bh(&priv->sta_lock);
+
+	if (!found) {
+		ret = -EINVAL;
+		goto err;
+	}
 
 	rate_table = kzalloc(size, GFP_KERNEL);
 	if (!rate_table) {
