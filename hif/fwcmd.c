@@ -1306,9 +1306,12 @@ int mwl_fwcmd_max_tx_power(struct ieee80211_hw *hw,
 	}
 
 	if (priv->chip_type == MWL8997) {
-		mwl_fwcmd_get_tx_powers(priv, priv->max_tx_pow,
-					HOSTCMD_ACT_GET_MAX_TX_PWR,
-					channel->hw_value, band, width, sub_ch);
+		rc = mwl_fwcmd_get_tx_powers(priv, priv->max_tx_pow,
+					     HOSTCMD_ACT_GET_MAX_TX_PWR,
+					     channel->hw_value, band,
+					     width, sub_ch);
+		if (rc)
+			return rc;
 
 		for (i = 0; i < priv->pwr_level; i++) {
 			tmp = priv->max_tx_pow[i];
@@ -1324,16 +1327,22 @@ int mwl_fwcmd_max_tx_power(struct ieee80211_hw *hw,
 	}
 
 	if ((priv->powinited & MWL_POWER_INIT_2) == 0) {
-		mwl_fwcmd_get_tx_powers(priv, priv->max_tx_pow,
-					HOSTCMD_ACT_GEN_GET_LIST,
-					channel->hw_value, band, width, sub_ch);
+		rc = mwl_fwcmd_get_tx_powers(priv, priv->max_tx_pow,
+					     HOSTCMD_ACT_GEN_GET_LIST,
+					     channel->hw_value, band,
+					     width, sub_ch);
+		if (rc)
+			return rc;
 		priv->powinited |= MWL_POWER_INIT_2;
 	}
 
 	if ((priv->powinited & MWL_POWER_INIT_1) == 0) {
-		mwl_fwcmd_get_tx_powers(priv, priv->target_powers,
-					HOSTCMD_ACT_GEN_GET_LIST,
-					channel->hw_value, band, width, sub_ch);
+		rc = mwl_fwcmd_get_tx_powers(priv, priv->target_powers,
+					     HOSTCMD_ACT_GEN_GET_LIST,
+					     channel->hw_value, band,
+					     width, sub_ch);
+		if (rc)
+			return rc;
 		priv->powinited |= MWL_POWER_INIT_1;
 	}
 
@@ -1415,9 +1424,12 @@ int mwl_fwcmd_tx_power(struct ieee80211_hw *hw,
 	}
 
 	if (priv->chip_type == MWL8997) {
-		mwl_fwcmd_get_tx_powers(priv, priv->target_powers,
-					HOSTCMD_ACT_GET_TARGET_TX_PWR,
-					channel->hw_value, band, width, sub_ch);
+		rc = mwl_fwcmd_get_tx_powers(priv, priv->target_powers,
+					     HOSTCMD_ACT_GET_TARGET_TX_PWR,
+					     channel->hw_value, band,
+					     width, sub_ch);
+		if (rc)
+			return rc;
 
 		for (i = 0; i < priv->pwr_level; i++) {
 			tmp = priv->target_powers[i];
@@ -1467,17 +1479,23 @@ int mwl_fwcmd_tx_power(struct ieee80211_hw *hw,
 	}
 
 	if ((priv->powinited & MWL_POWER_INIT_2) == 0) {
-		mwl_fwcmd_get_tx_powers(priv, priv->max_tx_pow,
-					HOSTCMD_ACT_GEN_GET_LIST,
-					channel->hw_value, band, width, sub_ch);
+		rc = mwl_fwcmd_get_tx_powers(priv, priv->max_tx_pow,
+					     HOSTCMD_ACT_GEN_GET_LIST,
+					     channel->hw_value, band,
+					     width, sub_ch);
+		if (rc)
+			return rc;
 
 		priv->powinited |= MWL_POWER_INIT_2;
 	}
 
 	if ((priv->powinited & MWL_POWER_INIT_1) == 0) {
-		mwl_fwcmd_get_tx_powers(priv, priv->target_powers,
-					HOSTCMD_ACT_GEN_GET_LIST,
-					channel->hw_value, band, width, sub_ch);
+		rc = mwl_fwcmd_get_tx_powers(priv, priv->target_powers,
+					     HOSTCMD_ACT_GEN_GET_LIST,
+					     channel->hw_value, band,
+					     width, sub_ch);
+		if (rc)
+			return rc;
 
 		priv->powinited |= MWL_POWER_INIT_1;
 	}
