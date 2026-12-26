@@ -4010,7 +4010,12 @@ int mwl_fwcmd_get_txpwrlmt_cfg_data(struct ieee80211_hw *hw)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct hostcmd_cmd_txpwrlmt_cfg *pcmd;
-	u16 subband_len, total_len = 0;
+	/* The reply carries the header and action, then the subband data
+	 * starting at subband_id.
+	 */
+	size_t skip = offsetof(struct hostcmd_cmd_txpwrlmt_cfg, subband_id);
+	size_t subband_len, total_len = 0;
+	u16 resp_len;
 	u8 id;
 
 	for (id = 0; id < TXPWRLMT_CFG_MAX_SUBBAND_INFO; id++) {
@@ -4032,12 +4037,20 @@ int mwl_fwcmd_get_txpwrlmt_cfg_data(struct ieee80211_hw *hw)
 			return -EIO;
 		}
 
-		mutex_unlock(&priv->fwcmd_mutex);
+		resp_len = le16_to_cpu(pcmd->cmd_hdr.len);
+		if (resp_len < skip) {
+			mutex_unlock(&priv->fwcmd_mutex);
+			wiphy_err(hw->wiphy,
+				  "TxPwrLmt response too short: %u\n",
+				  resp_len);
+			return -EIO;
+		}
+		subband_len = resp_len - skip;
 
-		subband_len = le16_to_cpu(pcmd->cmd_hdr.len) -
-			sizeof(struct hostcmd_header) - 2;
-		if (total_len <= SYSADPT_TXPWRLMT_CFG_BUF_SIZE) {
-			wiphy_debug(hw->wiphy, "Subband len = %d\n",
+		/* Leave room for the newline after the subband. */
+		if (subband_len + 1 <=
+		    SYSADPT_TXPWRLMT_CFG_BUF_SIZE - total_len) {
+			wiphy_debug(hw->wiphy, "Subband len = %zu\n",
 				    subband_len);
 			memcpy(priv->txpwrlmt_data.buf + total_len,
 			       &pcmd->subband_id, subband_len);
@@ -4049,6 +4062,8 @@ int mwl_fwcmd_get_txpwrlmt_cfg_data(struct ieee80211_hw *hw)
 			wiphy_err(hw->wiphy,
 				  "TxPwrLmt cfg buf size is not enough\n");
 		}
+
+		mutex_unlock(&priv->fwcmd_mutex);
 	}
 
 	return 0;
