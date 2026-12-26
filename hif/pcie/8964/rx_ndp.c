@@ -77,14 +77,14 @@ static int pcie_rx_ring_init_ndp(struct mwl_priv *priv)
 			psk_buff = __alloc_skb(desc->rx_buf_size + NET_SKB_PAD,
 					       GFP_ATOMIC, SKB_ALLOC_RX,
 					       NUMA_NO_NODE);
-			skb_reserve(psk_buff, NET_SKB_PAD);
 			if (!psk_buff) {
 				wiphy_err(priv->hw->wiphy,
 					  "rxdesc %i: no skbuff available\n",
 					  i);
 				return -ENOMEM;
 			}
-			skb_reserve(psk_buff, MIN_BYTES_RX_HEADROOM);
+			skb_reserve(psk_buff,
+				    NET_SKB_PAD + MIN_BYTES_RX_HEADROOM);
 
 			dma = dma_map_single(&(pcie_priv->pdev)->dev,
 					     psk_buff->data,
@@ -93,6 +93,7 @@ static int pcie_rx_ring_init_ndp(struct mwl_priv *priv)
 			if (dma_mapping_error(&(pcie_priv->pdev)->dev, dma)) {
 				wiphy_err(priv->hw->wiphy,
 					  "failed to map pci memory!\n");
+				dev_kfree_skb_any(psk_buff);
 				return -ENOMEM;
 			}
 
@@ -420,10 +421,9 @@ static inline int pcie_rx_refill_ndp(struct mwl_priv *priv, u32 buf_idx)
 
 	psk_buff = __alloc_skb(desc->rx_buf_size + NET_SKB_PAD, GFP_ATOMIC,
 			       SKB_ALLOC_RX, NUMA_NO_NODE);
-	skb_reserve(psk_buff, NET_SKB_PAD);
 	if (!psk_buff)
 		return -ENOMEM;
-	skb_reserve(psk_buff, MIN_BYTES_RX_HEADROOM);
+	skb_reserve(psk_buff, NET_SKB_PAD + MIN_BYTES_RX_HEADROOM);
 
 	dma = dma_map_single(&(pcie_priv->pdev)->dev,
 			     psk_buff->data,
@@ -432,6 +432,7 @@ static inline int pcie_rx_refill_ndp(struct mwl_priv *priv, u32 buf_idx)
 	if (dma_mapping_error(&(pcie_priv->pdev)->dev, dma)) {
 		wiphy_err(priv->hw->wiphy,
 			  "refill: failed to map pci memory!\n");
+		dev_kfree_skb_any(psk_buff);
 		return -ENOMEM;
 	}
 
@@ -492,6 +493,7 @@ void pcie_rx_recv_ndp(unsigned long data)
 	bool bad_mic;
 	u16 stnid;
 	u16 pktlen;
+	u32 old_dma;
 	struct rx_info *rx_info;
 	struct pcie_dma_data *dma_data;
 	u8 signal;
@@ -520,30 +522,42 @@ recheck:
 		psk_buff = desc->rx_vbuflist[buf_idx];
 		if (!psk_buff) {
 			wiphy_err(hw->wiphy, "RX socket buffer is NULL\n");
-			goto out;
+			pcie_rx_refill_ndp(priv, buf_idx);
+			goto next;
 		}
 		if (*((u32 *)&psk_buff->cb[16]) != 0xdeadbeef) {
 			pcie_priv->signature_err++;
 			break;
 		}
-		if (psk_buff->next && psk_buff->prev) {
-			skb_unlink(psk_buff, &pcie_priv->rx_skb_trace);
-			*((u32 *)&psk_buff->cb[16]) = 0xbeefdead;
-		} else {
+		if (!psk_buff->next || !psk_buff->prev) {
 			pcie_priv->rx_skb_unlink_err++;
 			break;
 		}
-
-		dma_unmap_single(&(pcie_priv->pdev)->dev,
-				 le32_to_cpu(prx_desc->data),
-				 desc->rx_buf_size,
-				 DMA_FROM_DEVICE);
 
 		bad_mic = false;
 		ctrl = le32_to_cpu(prx_ring_done->ctrl);
 		ctrl_case = ctrl & RXRING_CTRL_CASE_MASK;
 		stnid = (ctrl >> RXRING_CTRL_STA_SHIFT) & RXRING_CTRL_STA_MASK;
 		pcie_rx_update_ndp_cnts(priv, ctrl_case);
+
+		if (ctrl_case == RXRING_CASE_SLOW_DEL_DONE) {
+			wiphy_debug(hw->wiphy, "staid %d deleted\n", stnid);
+			utils_free_stnid(priv, stnid);
+		}
+
+		/* Without a new buffer, drop the frame and leave its buffer,
+		 * which is still mapped, to the firmware.
+		 */
+		old_dma = le32_to_cpu(prx_desc->data);
+		if (pcie_rx_refill_ndp(priv, buf_idx))
+			goto next;
+
+		skb_unlink(psk_buff, &pcie_priv->rx_skb_trace);
+		*((u32 *)&psk_buff->cb[16]) = 0xbeefdead;
+		dma_unmap_single(&(pcie_priv->pdev)->dev,
+				 old_dma,
+				 desc->rx_buf_size,
+				 DMA_FROM_DEVICE);
 
 		switch (ctrl_case) {
 		case RXRING_CASE_FAST_DATA:
@@ -570,12 +584,6 @@ recheck:
 		case RXRING_CASE_SLOW_DEL_DONE:
 		case RXRING_CASE_DROP:
 		case RXRING_CASE_SLOW_BAD_PN:
-			if (ctrl_case == RXRING_CASE_SLOW_DEL_DONE) {
-				wiphy_debug(hw->wiphy,
-					    "staid %d deleted\n",
-					    stnid);
-				utils_free_stnid(priv, stnid);
-			}
 			dev_kfree_skb_any(psk_buff);
 			break;
 		case RXRING_CASE_SLOW_BAD_MIC:
@@ -617,9 +625,7 @@ recheck:
 			dev_kfree_skb_any(psk_buff);
 			break;
 		}
-out:
-		pcie_rx_refill_ndp(priv, buf_idx);
-
+next:
 		if (rx_done_tail >= MAX_RX_RING_DONE_SIZE)
 			rx_done_tail = 0;
 
