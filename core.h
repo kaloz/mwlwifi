@@ -384,6 +384,7 @@ struct beacon_info {
 	u8 *ie_rsn_ptr;
 	u8 *ie_rsn48_ptr;
 	u8 *ie_mde_ptr;
+	u8 *ie_rsnx_ptr;
 	u8 *ie_ht_ptr;
 	u8 *ie_vht_ptr;
 	u8 *ie_country_ptr;
@@ -404,6 +405,7 @@ struct beacon_info {
 	u16 ie_rsn_len;
 	u16 ie_rsn48_len;
 	u16 ie_mde_len;
+	u16 ie_rsnx_len;
 	u16 ie_ht_len;
 	u16 ie_vht_len;
 	u16 ie_country_len;
@@ -500,6 +502,10 @@ struct mwl_sta {
 	 * clears the same slot.
 	 */
 	bool link_sta_mode;
+	/* Taken out of the firmware because the station moved to another BSS
+	 * of this radio, while mac80211 still has it on this one.
+	 */
+	bool fw_removed;
 	bool is_mesh_node;
 	bool is_ampdu_allowed;
 	struct mwl_tx_info tx_stats[MWL_MAX_TID];

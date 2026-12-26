@@ -1711,14 +1711,13 @@ static void pcie_process_account(struct ieee80211_hw *hw)
 		case ACNT_CODE_BA_STATS:
 			acnt_ba = (struct acnt_ba_s *)pstart;
 			if (priv->ba_aid) {
+				spin_lock_bh(&priv->sta_lock);
 				sta_info = utils_find_sta_by_aid(priv,
 								 priv->ba_aid);
-				if (sta_info) {
-					spin_lock_bh(&priv->sta_lock);
+				if (sta_info)
 					pcie_ba_account(priv, sta_info,
 							acnt_ba);
-					spin_unlock_bh(&priv->sta_lock);
-				}
+				spin_unlock_bh(&priv->sta_lock);
 			}
 			break;
 		case ACNT_CODE_BF_MIMO_CTRL:

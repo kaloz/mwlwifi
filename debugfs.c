@@ -695,8 +695,10 @@ static ssize_t mwl_debugfs_ampdu_read(struct file *file, char __user *ubuf,
 	if (!p)
 		return -ENOMEM;
 
-	if (priv->chip_type == MWL8964)
+	if (priv->chip_type == MWL8964) {
+		free_page(page);
 		return -EPERM;
+	}
 
 	len += scnprintf(p + len, size - len, "debug_ampdu: %d\n", priv->debug_ampdu);
 	len += scnprintf(p + len, size - len, "=================\n");
@@ -1461,6 +1463,7 @@ static ssize_t mwl_debugfs_ratetable_read(struct file *file, char __user *ubuf,
 	u32 rate_info;
 	u8 fmt, stbc, bw, sgi, mcs, preamble_gf, power_id, ldpc, bf, ant;
 	int idx, rate, nss;
+	bool found = false;
 	ssize_t ret;
 
 	if (!p)
@@ -1477,10 +1480,16 @@ static ssize_t mwl_debugfs_ratetable_read(struct file *file, char __user *ubuf,
 				   drv_priv);
 		if (priv->ra_aid == sta->aid) {
 			ether_addr_copy(addr, sta->addr);
+			found = true;
 			break;
 		}
 	}
 	spin_unlock_bh(&priv->sta_lock);
+
+	if (!found) {
+		ret = -EINVAL;
+		goto err;
+	}
 
 	rate_table = kzalloc(size, GFP_KERNEL);
 	if (!rate_table) {
@@ -1502,7 +1511,7 @@ static ssize_t mwl_debugfs_ratetable_read(struct file *file, char __user *ubuf,
 	idx = 0;
 	rate_idx = rate_table;
 	rate_info = le32_to_cpu(*(__le32 *)rate_idx);
-	while (rate_info) {
+	while (rate_info && idx < SYSADPT_MAX_RATE_ADAPT_RATES) {
 		fmt = rate_info & MWL_TX_RATE_FORMAT_MASK;
 		stbc = (rate_info & MWL_TX_RATE_STBC_MASK) >>
 			MWL_TX_RATE_STBC_SHIFT;
@@ -1549,7 +1558,8 @@ static ssize_t mwl_debugfs_ratetable_read(struct file *file, char __user *ubuf,
 
 		idx++;
 		rate_idx += (2 * sizeof(__le32));
-		rate_info = le32_to_cpu(*(__le32 *)rate_idx);
+		if (idx < SYSADPT_MAX_RATE_ADAPT_RATES)
+			rate_info = le32_to_cpu(*(__le32 *)rate_idx);
 	}
 
 	kfree(rate_table);
@@ -1610,11 +1620,13 @@ static ssize_t mwl_debugfs_tx_hist_read(struct file *file, char __user *ubuf,
 	struct mwl_sta *sta_info;
 	ssize_t ret;
 
-	if (priv->chip_type != MWL8964)
-		return -EPERM;
-
 	if (!p)
 		return -ENOMEM;
+
+	if (priv->chip_type != MWL8964) {
+		free_page(page);
+		return -EPERM;
+	}
 
 	len += scnprintf(p + len, size - len,
 			 "SU: <4:%d >=4:%d >=15:%d >=50:%d >=100:%d >=250:%d\n",
@@ -1701,6 +1713,9 @@ static ssize_t mwl_debugfs_ba_hist_read(struct file *file, char __user *ubuf,
 	int len = 0, size = PAGE_SIZE;
 	struct mwl_sta *sta_info;
 	struct mwl_tx_ba_stats *ba_stats;
+	bool found = false;
+	u16 stnid = 0;
+	u8 type = 0;
 	u32 i, data;
 	u32 baholecnt, baexpcnt, bmap0cnt, nobacnt;
 	u8 bmap0flag, nobaflag;
@@ -1717,6 +1732,28 @@ static ssize_t mwl_debugfs_ba_hist_read(struct file *file, char __user *ubuf,
 		goto err;
 	}
 
+	/* The accounting path writes the histogram, and it is freed with the
+	 * station, under sta_lock. Writing the file below can sleep, so work
+	 * on a copy.
+	 */
+	ba_stats = kmalloc_array(ACNT_BA_SIZE, sizeof(*ba_stats), GFP_KERNEL);
+	if (!ba_stats) {
+		ret = -ENOMEM;
+		goto err;
+	}
+
+	spin_lock_bh(&priv->sta_lock);
+	sta_info = utils_find_sta_by_aid(priv, priv->ba_aid);
+	if (sta_info && sta_info->ba_hist.enable &&
+	    sta_info->ba_hist.ba_stats) {
+		memcpy(ba_stats, sta_info->ba_hist.ba_stats,
+		       ACNT_BA_SIZE * sizeof(*ba_stats));
+		stnid = sta_info->stnid;
+		type = sta_info->ba_hist.type;
+		found = true;
+	}
+	spin_unlock_bh(&priv->sta_lock);
+
 	memset(buff, 0, sizeof(buff));
 	memset(file_location, 0, sizeof(file_location));
 	sprintf(file_location, "/tmp/ba_histo-%d", priv->ba_aid);
@@ -1726,21 +1763,16 @@ static ssize_t mwl_debugfs_ba_hist_read(struct file *file, char __user *ubuf,
 
 	if (IS_ERR(filp_bahisto)) {
 		ret = -EIO;
-		goto err;
+		goto err_free;
 	}
 
-	sta_info = utils_find_sta_by_aid(priv, priv->ba_aid);
-	if (sta_info && sta_info->ba_hist.enable &&
-	    sta_info->ba_hist.ba_stats) {
-		ba_stats = sta_info->ba_hist.ba_stats;
+	if (found) {
 		len += scnprintf(p + len, size - len,
 				 "BA histogram aid: %d, stnid: %d type: %s\n",
-				 priv->ba_aid, sta_info->stnid,
-				 sta_info->ba_hist.type ? "MU" : "SU");
+				 priv->ba_aid, stnid, type ? "MU" : "SU");
 		data_p += sprintf(data_p,
 				  "BA histogram aid: %d, stnid: %d type: %s\n",
-				  priv->ba_aid, sta_info->stnid,
-				  sta_info->ba_hist.type ? "MU" : "SU");
+				  priv->ba_aid, stnid, type ? "MU" : "SU");
 		data_p += sprintf(data_p, "%8s,%8s,%8s,%8s\n",
 				  "BAhole", "Expect", "Bmap0", "NoBA");
 		data = *(u32 *)&ba_stats[0];
@@ -1807,6 +1839,8 @@ static ssize_t mwl_debugfs_ba_hist_read(struct file *file, char __user *ubuf,
 
 	ret = simple_read_from_buffer(ubuf, count, ppos, p, len);
 
+err_free:
+	kfree(ba_stats);
 err:
 	free_page(page);
 	return ret;
@@ -1822,7 +1856,7 @@ static ssize_t mwl_debugfs_ba_hist_write(struct file *file,
 	size_t buf_size = min_t(size_t, count, PAGE_SIZE - 1);
 	int sta_aid;
 	struct mwl_sta *sta_info;
-	int size;
+	struct mwl_tx_ba_stats *ba_stats, *old_stats = NULL;
 	ssize_t ret;
 
 	if (!buf)
@@ -1845,27 +1879,37 @@ static ssize_t mwl_debugfs_ba_hist_write(struct file *file,
 		goto err;
 	}
 
+	ba_stats = kcalloc(ACNT_BA_SIZE, sizeof(*ba_stats), GFP_KERNEL);
+	if (!ba_stats) {
+		ret = -ENOMEM;
+		goto err;
+	}
+
+	spin_lock_bh(&priv->sta_lock);
 	if (priv->ba_aid) {
 		sta_info = utils_find_sta_by_aid(priv, priv->ba_aid);
 		if (sta_info) {
 			sta_info->ba_hist.enable = false;
-			kfree(sta_info->ba_hist.ba_stats);
+			old_stats = sta_info->ba_hist.ba_stats;
+			sta_info->ba_hist.ba_stats = NULL;
 		}
 	}
 	priv->ba_aid = 0;
 	sta_info = utils_find_sta_by_aid(priv, sta_aid);
 	if (sta_info) {
-		sta_info->ba_hist.enable = true;
+		sta_info->ba_hist.ba_stats = ba_stats;
 		sta_info->ba_hist.index = 0;
-		size = sizeof(struct mwl_tx_ba_stats) * ACNT_BA_SIZE;
-		sta_info->ba_hist.ba_stats = kmalloc(size, GFP_KERNEL);
-		if (sta_info->ba_hist.ba_stats) {
-			memset(sta_info->ba_hist.ba_stats, 0, size);
-			priv->ba_aid = sta_aid;
-		}
+		sta_info->ba_hist.enable = true;
+		priv->ba_aid = sta_aid;
+		ba_stats = NULL;
 		ret = count;
-	} else
+	} else {
 		ret = -EINVAL;
+	}
+	spin_unlock_bh(&priv->sta_lock);
+
+	kfree(old_stats);
+	kfree(ba_stats);
 
 err:
 	free_page(addr);
@@ -1949,14 +1993,18 @@ static ssize_t mwl_debugfs_core_dump_read(struct file *file, char __user *ubuf,
 	u32 address, length;
 	ssize_t ret;
 
-	if (priv->chip_type != MWL8964)
-		return -EPERM;
-
-	if (*ppos)
-		return len;
-
 	if (!p)
 		return -ENOMEM;
+
+	if (priv->chip_type != MWL8964) {
+		ret = -EPERM;
+		goto err;
+	}
+
+	if (*ppos) {
+		ret = 0;
+		goto err;
+	}
 
 	core_dump = kmalloc(sizeof(*core_dump), GFP_ATOMIC);
 	if (!core_dump) {
@@ -2042,11 +2090,13 @@ static ssize_t mwl_debugfs_core_dump_write(struct file *file,
 	int text_mode;
 	ssize_t ret;
 
-	if (priv->chip_type != MWL8964)
-		return -EPERM;
-
 	if (!buf)
 		return -ENOMEM;
+
+	if (priv->chip_type != MWL8964) {
+		ret = -EPERM;
+		goto err;
+	}
 
 	if (copy_from_user(buf, ubuf, buf_size)) {
 		ret = -EFAULT;

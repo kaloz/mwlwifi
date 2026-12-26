@@ -492,6 +492,10 @@ static void mwl_fwcmd_parse_beacon(struct mwl_priv *priv,
 			beacon_info->ie_mde_len = (elen + 2);
 			beacon_info->ie_mde_ptr = (pos - 2);
 			break;
+		case WLAN_EID_RSNX:
+			beacon_info->ie_rsnx_len = (elen + 2);
+			beacon_info->ie_rsnx_ptr = (pos - 2);
+			break;
 		case WLAN_EID_HT_CAPABILITY:
 		case WLAN_EID_HT_OPERATION:
 		case WLAN_EID_OVERLAP_BSS_SCAN_PARAM:
@@ -675,6 +679,8 @@ static int mwl_fwcmd_set_ies(struct mwl_priv *priv, struct mwl_vif *mwl_vif)
 	}
 	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
 				  beacon->ie_mde_ptr, beacon->ie_mde_len);
+	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
+				  beacon->ie_rsnx_ptr, beacon->ie_rsnx_len);
 	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
 				  beacon->ie_vendor_ptr, beacon->ie_vendor_len);
 	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
@@ -1306,9 +1312,12 @@ int mwl_fwcmd_max_tx_power(struct ieee80211_hw *hw,
 	}
 
 	if (priv->chip_type == MWL8997) {
-		mwl_fwcmd_get_tx_powers(priv, priv->max_tx_pow,
-					HOSTCMD_ACT_GET_MAX_TX_PWR,
-					channel->hw_value, band, width, sub_ch);
+		rc = mwl_fwcmd_get_tx_powers(priv, priv->max_tx_pow,
+					     HOSTCMD_ACT_GET_MAX_TX_PWR,
+					     channel->hw_value, band,
+					     width, sub_ch);
+		if (rc)
+			return rc;
 
 		for (i = 0; i < priv->pwr_level; i++) {
 			tmp = priv->max_tx_pow[i];
@@ -1324,16 +1333,22 @@ int mwl_fwcmd_max_tx_power(struct ieee80211_hw *hw,
 	}
 
 	if ((priv->powinited & MWL_POWER_INIT_2) == 0) {
-		mwl_fwcmd_get_tx_powers(priv, priv->max_tx_pow,
-					HOSTCMD_ACT_GEN_GET_LIST,
-					channel->hw_value, band, width, sub_ch);
+		rc = mwl_fwcmd_get_tx_powers(priv, priv->max_tx_pow,
+					     HOSTCMD_ACT_GEN_GET_LIST,
+					     channel->hw_value, band,
+					     width, sub_ch);
+		if (rc)
+			return rc;
 		priv->powinited |= MWL_POWER_INIT_2;
 	}
 
 	if ((priv->powinited & MWL_POWER_INIT_1) == 0) {
-		mwl_fwcmd_get_tx_powers(priv, priv->target_powers,
-					HOSTCMD_ACT_GEN_GET_LIST,
-					channel->hw_value, band, width, sub_ch);
+		rc = mwl_fwcmd_get_tx_powers(priv, priv->target_powers,
+					     HOSTCMD_ACT_GEN_GET_LIST,
+					     channel->hw_value, band,
+					     width, sub_ch);
+		if (rc)
+			return rc;
 		priv->powinited |= MWL_POWER_INIT_1;
 	}
 
@@ -1415,9 +1430,12 @@ int mwl_fwcmd_tx_power(struct ieee80211_hw *hw,
 	}
 
 	if (priv->chip_type == MWL8997) {
-		mwl_fwcmd_get_tx_powers(priv, priv->target_powers,
-					HOSTCMD_ACT_GET_TARGET_TX_PWR,
-					channel->hw_value, band, width, sub_ch);
+		rc = mwl_fwcmd_get_tx_powers(priv, priv->target_powers,
+					     HOSTCMD_ACT_GET_TARGET_TX_PWR,
+					     channel->hw_value, band,
+					     width, sub_ch);
+		if (rc)
+			return rc;
 
 		for (i = 0; i < priv->pwr_level; i++) {
 			tmp = priv->target_powers[i];
@@ -1467,17 +1485,23 @@ int mwl_fwcmd_tx_power(struct ieee80211_hw *hw,
 	}
 
 	if ((priv->powinited & MWL_POWER_INIT_2) == 0) {
-		mwl_fwcmd_get_tx_powers(priv, priv->max_tx_pow,
-					HOSTCMD_ACT_GEN_GET_LIST,
-					channel->hw_value, band, width, sub_ch);
+		rc = mwl_fwcmd_get_tx_powers(priv, priv->max_tx_pow,
+					     HOSTCMD_ACT_GEN_GET_LIST,
+					     channel->hw_value, band,
+					     width, sub_ch);
+		if (rc)
+			return rc;
 
 		priv->powinited |= MWL_POWER_INIT_2;
 	}
 
 	if ((priv->powinited & MWL_POWER_INIT_1) == 0) {
-		mwl_fwcmd_get_tx_powers(priv, priv->target_powers,
-					HOSTCMD_ACT_GEN_GET_LIST,
-					channel->hw_value, band, width, sub_ch);
+		rc = mwl_fwcmd_get_tx_powers(priv, priv->target_powers,
+					     HOSTCMD_ACT_GEN_GET_LIST,
+					     channel->hw_value, band,
+					     width, sub_ch);
+		if (rc)
+			return rc;
 
 		priv->powinited |= MWL_POWER_INIT_1;
 	}
@@ -1986,7 +2010,8 @@ int mwl_fwcmd_set_linkadapt_cs_mode(struct ieee80211_hw *hw, u16 cs_mode)
 
 int mwl_fwcmd_dump_otp_data(struct ieee80211_hw *hw)
 {
-	int otp_data_len;
+	u16 resp_len;
+	size_t otp_data_len;
 	struct mwl_priv *priv = hw->priv;
 	struct hostcmd_cmd_dump_otp_data *pcmd;
 
@@ -2003,10 +2028,16 @@ int mwl_fwcmd_dump_otp_data(struct ieee80211_hw *hw)
 		return -EIO;
 	}
 
-	otp_data_len = pcmd->cmd_hdr.len - cpu_to_le16(sizeof(*pcmd));
+	resp_len = le16_to_cpu(pcmd->cmd_hdr.len);
+	if (resp_len < sizeof(*pcmd)) {
+		mutex_unlock(&priv->fwcmd_mutex);
+		wiphy_err(hw->wiphy, "OTP response too short: %u\n", resp_len);
+		return -EIO;
+	}
+	otp_data_len = resp_len - sizeof(*pcmd);
 
 	if (otp_data_len <= SYSADPT_OTP_BUF_SIZE) {
-		wiphy_info(hw->wiphy, "OTP data len = %d\n", otp_data_len);
+		wiphy_info(hw->wiphy, "OTP data len = %zu\n", otp_data_len);
 		priv->otp_data.len = otp_data_len;
 		memcpy(priv->otp_data.buf, pcmd->pload, otp_data_len);
 	} else {
@@ -3985,7 +4016,12 @@ int mwl_fwcmd_get_txpwrlmt_cfg_data(struct ieee80211_hw *hw)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct hostcmd_cmd_txpwrlmt_cfg *pcmd;
-	u16 subband_len, total_len = 0;
+	/* The reply carries the header and action, then the subband data
+	 * starting at subband_id.
+	 */
+	size_t skip = offsetof(struct hostcmd_cmd_txpwrlmt_cfg, subband_id);
+	size_t subband_len, total_len = 0;
+	u16 resp_len;
 	u8 id;
 
 	for (id = 0; id < TXPWRLMT_CFG_MAX_SUBBAND_INFO; id++) {
@@ -4007,12 +4043,20 @@ int mwl_fwcmd_get_txpwrlmt_cfg_data(struct ieee80211_hw *hw)
 			return -EIO;
 		}
 
-		mutex_unlock(&priv->fwcmd_mutex);
+		resp_len = le16_to_cpu(pcmd->cmd_hdr.len);
+		if (resp_len < skip) {
+			mutex_unlock(&priv->fwcmd_mutex);
+			wiphy_err(hw->wiphy,
+				  "TxPwrLmt response too short: %u\n",
+				  resp_len);
+			return -EIO;
+		}
+		subband_len = resp_len - skip;
 
-		subband_len = le16_to_cpu(pcmd->cmd_hdr.len) -
-			sizeof(struct hostcmd_header) - 2;
-		if (total_len <= SYSADPT_TXPWRLMT_CFG_BUF_SIZE) {
-			wiphy_debug(hw->wiphy, "Subband len = %d\n",
+		/* Leave room for the newline after the subband. */
+		if (subband_len + 1 <=
+		    SYSADPT_TXPWRLMT_CFG_BUF_SIZE - total_len) {
+			wiphy_debug(hw->wiphy, "Subband len = %zu\n",
 				    subband_len);
 			memcpy(priv->txpwrlmt_data.buf + total_len,
 			       &pcmd->subband_id, subband_len);
@@ -4024,6 +4068,8 @@ int mwl_fwcmd_get_txpwrlmt_cfg_data(struct ieee80211_hw *hw)
 			wiphy_err(hw->wiphy,
 				  "TxPwrLmt cfg buf size is not enough\n");
 		}
+
+		mutex_unlock(&priv->fwcmd_mutex);
 	}
 
 	return 0;
