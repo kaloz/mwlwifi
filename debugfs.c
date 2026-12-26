@@ -695,8 +695,10 @@ static ssize_t mwl_debugfs_ampdu_read(struct file *file, char __user *ubuf,
 	if (!p)
 		return -ENOMEM;
 
-	if (priv->chip_type == MWL8964)
+	if (priv->chip_type == MWL8964) {
+		free_page(page);
 		return -EPERM;
+	}
 
 	len += scnprintf(p + len, size - len, "debug_ampdu: %d\n", priv->debug_ampdu);
 	len += scnprintf(p + len, size - len, "=================\n");
@@ -1610,11 +1612,13 @@ static ssize_t mwl_debugfs_tx_hist_read(struct file *file, char __user *ubuf,
 	struct mwl_sta *sta_info;
 	ssize_t ret;
 
-	if (priv->chip_type != MWL8964)
-		return -EPERM;
-
 	if (!p)
 		return -ENOMEM;
+
+	if (priv->chip_type != MWL8964) {
+		free_page(page);
+		return -EPERM;
+	}
 
 	len += scnprintf(p + len, size - len,
 			 "SU: <4:%d >=4:%d >=15:%d >=50:%d >=100:%d >=250:%d\n",
@@ -1949,14 +1953,18 @@ static ssize_t mwl_debugfs_core_dump_read(struct file *file, char __user *ubuf,
 	u32 address, length;
 	ssize_t ret;
 
-	if (priv->chip_type != MWL8964)
-		return -EPERM;
-
-	if (*ppos)
-		return len;
-
 	if (!p)
 		return -ENOMEM;
+
+	if (priv->chip_type != MWL8964) {
+		ret = -EPERM;
+		goto err;
+	}
+
+	if (*ppos) {
+		ret = 0;
+		goto err;
+	}
 
 	core_dump = kmalloc(sizeof(*core_dump), GFP_ATOMIC);
 	if (!core_dump) {
@@ -2042,11 +2050,13 @@ static ssize_t mwl_debugfs_core_dump_write(struct file *file,
 	int text_mode;
 	ssize_t ret;
 
-	if (priv->chip_type != MWL8964)
-		return -EPERM;
-
 	if (!buf)
 		return -ENOMEM;
+
+	if (priv->chip_type != MWL8964) {
+		ret = -EPERM;
+		goto err;
+	}
 
 	if (copy_from_user(buf, ubuf, buf_size)) {
 		ret = -EFAULT;
