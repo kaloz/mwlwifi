@@ -24,6 +24,7 @@
 #include <net/mac80211.h>
 
 #include "hif/hif.h"
+#include "hif/hostcmd.h"
 
 /* antenna control */
 #define ANTENNA_TX_4_AUTO             0
@@ -39,7 +40,7 @@
 /* band related constants */
 #define BAND_24_CHANNEL_NUM           14
 #define BAND_24_RATE_NUM              13
-#define BAND_50_CHANNEL_NUM           24
+#define BAND_50_CHANNEL_NUM           25
 #define BAND_50_RATE_NUM              8
 
 #define NUM_WEP_KEYS                  4
@@ -253,7 +254,8 @@ struct mwl_priv {
 	unsigned short *pcmd_buf;    /* pointer to CmdBuf (virtual)  */
 	dma_addr_t pphys_cmd_buf;    /* pointer to CmdBuf (physical) */
 	bool in_send_cmd;
-	bool cmd_timeout;
+	/* firmware commands in a row that got no response */
+	unsigned int cmd_timeouts;
 	bool rmmod;
 	int heartbeat;
 	unsigned long jiffies_ampdu;
@@ -263,6 +265,10 @@ struct mwl_priv {
 
 	int irq;
 	struct mwl_hw_data hw_data;  /* Adapter HW specific info     */
+	/* GET_HW_SPEC result from probe. The 88W8964 firmware stops
+	 * beaconing if the command is sent again while it is running.
+	 */
+	struct hostcmd_get_hw_spec hw_spec;
 
 	struct timer_list period_timer;
 

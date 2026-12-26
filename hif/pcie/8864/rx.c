@@ -416,7 +416,8 @@ int pcie_8864_poll_napi(struct napi_struct *napi, int budget)
 				 DMA_FROM_DEVICE);
 		pkt_len = le16_to_cpu(curr_hndl->pdesc->pkt_len);
 
-		if (unlikely(skb_tailroom(prx_skb) < pkt_len)) {
+		if (unlikely(pkt_len < sizeof(struct pcie_dma_data) ||
+			     skb_tailroom(prx_skb) < pkt_len)) {
 			dev_kfree_skb_any(prx_skb);
 			goto out;
 		}
@@ -447,7 +448,8 @@ int pcie_8864_poll_napi(struct napi_struct *napi, int budget)
 			* 0 for triggering Counter
 			* Measure of MMIC failure.
 			*/
-			if (status->flag & RX_FLAG_MMIC_ERROR) {
+			if ((status->flag & RX_FLAG_MMIC_ERROR) &&
+			    skb_tailroom(prx_skb) >= pkt_len + 4) {
 				struct pcie_dma_data *dma_data;
 
 				dma_data = (struct pcie_dma_data *)

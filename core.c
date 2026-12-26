@@ -47,9 +47,12 @@ static const struct ieee80211_channel mwl_channels_24[] = {
 
 static const struct ieee80211_rate mwl_rates_24[] = {
 	{ .bitrate = 10, .hw_value = 2, },
-	{ .bitrate = 20, .hw_value = 4, },
-	{ .bitrate = 55, .hw_value = 11, },
-	{ .bitrate = 110, .hw_value = 22, },
+	{ .bitrate = 20, .hw_value = 4,
+	  .flags = IEEE80211_RATE_SHORT_PREAMBLE, },
+	{ .bitrate = 55, .hw_value = 11,
+	  .flags = IEEE80211_RATE_SHORT_PREAMBLE, },
+	{ .bitrate = 110, .hw_value = 22,
+	  .flags = IEEE80211_RATE_SHORT_PREAMBLE, },
 	{ .bitrate = 220, .hw_value = 44, },
 	{ .bitrate = 60, .hw_value = 12, },
 	{ .bitrate = 90, .hw_value = 18, },
@@ -86,6 +89,7 @@ static const struct ieee80211_channel mwl_channels_50[] = {
 	{ .band = NL80211_BAND_5GHZ, .center_freq = 5765, .hw_value = 153, },
 	{ .band = NL80211_BAND_5GHZ, .center_freq = 5785, .hw_value = 157, },
 	{ .band = NL80211_BAND_5GHZ, .center_freq = 5805, .hw_value = 161, },
+	{ .band = NL80211_BAND_5GHZ, .center_freq = 5825, .hw_value = 165, },
 };
 
 static const struct ieee80211_rate mwl_rates_50[] = {
@@ -241,10 +245,13 @@ static void mwl_process_of_dts(struct mwl_priv *priv)
 {
 #ifdef CONFIG_OF
 	struct property *prop;
-	u32 prop_value;
+	u32 chainmask[2];
 
+	/* of_find_node_by_name() drops a reference on the node it starts
+	 * from, so take one for it.
+	 */
 	priv->dt_node =
-		of_find_node_by_name(mwl_hif_device_node(priv->hw),
+		of_find_node_by_name(of_node_get(mwl_hif_device_node(priv->hw)),
 				     "mwlwifi");
 	if (!priv->dt_node)
 		return;
@@ -255,26 +262,29 @@ static void mwl_process_of_dts(struct mwl_priv *priv)
 			priv->disable_2g = true;
 		if (strcmp(prop->name, "marvell,5ghz") == 0)
 			priv->disable_5g = true;
-		if (strcmp(prop->name, "marvell,chainmask") == 0) {
-			prop_value = be32_to_cpu(*((__be32 *)prop->value));
-			if (prop_value == 2)
-				priv->antenna_tx = ANTENNA_TX_2;
-			else if (prop_value == 3)
-				priv->antenna_tx = ANTENNA_TX_3;
-
-			prop_value = be32_to_cpu(*((__be32 *)
-						 (prop->value + 4)));
-			if (prop_value == 2)
-				priv->antenna_rx = ANTENNA_RX_2;
-			else if (prop_value == 3)
-				priv->antenna_rx = ANTENNA_RX_3;
-		}
 	}
 
-	priv->pwr_node = of_find_node_by_name(priv->dt_node,
+	/* <tx rx>; ignored unless both cells are present */
+	if (!of_property_read_u32_array(priv->dt_node, "marvell,chainmask",
+					chainmask, ARRAY_SIZE(chainmask))) {
+		if (chainmask[0] == 2)
+			priv->antenna_tx = ANTENNA_TX_2;
+		else if (chainmask[0] == 3)
+			priv->antenna_tx = ANTENNA_TX_3;
+
+		if (chainmask[1] == 2)
+			priv->antenna_rx = ANTENNA_RX_2;
+		else if (chainmask[1] == 3)
+			priv->antenna_rx = ANTENNA_RX_3;
+	}
+
+	priv->pwr_node = of_find_node_by_name(of_node_get(priv->dt_node),
 					      "marvell,powertable");
 #endif
 }
+
+#define MWL_PWR_TBL_ENTRY_SIZE \
+	((int)sizeof(__be32) * (2 + SYSADPT_TX_POWER_LEVEL_TOTAL + 2))
 
 static void mwl_reg_notifier(struct wiphy *wiphy,
 			     struct regulatory_request *request)
@@ -341,10 +351,14 @@ static void mwl_reg_notifier(struct wiphy *wiphy,
 				memset(&priv->tx_pwr_tbl[i], 0,
 				       sizeof(struct mwl_tx_pwr_tbl));
 
-			/* Load related power table */
+			/* Load related power table: each entry is channel,
+			 * setcap, the power levels, cdd and txantenna2.
+			 * Only load complete entries that fit in the table.
+			 */
 			i = 0;
 			j = 0;
-			while (i < prop->length) {
+			while (prop->length - i >= MWL_PWR_TBL_ENTRY_SIZE &&
+			       j < SYSADPT_MAX_NUM_CHANNELS) {
 				prop_value =
 					be32_to_cpu(*(__be32 *)
 						    (prop->value + i));
@@ -954,16 +968,13 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	hw->wiphy->iface_combinations = &ap_if_comb;
 	hw->wiphy->n_iface_combinations = 1;
 
-	if (priv->antenna_tx == ANTENNA_TX_1) {
-		hw->wiphy->available_antennas_rx = 0x1;
-		hw->wiphy->available_antennas_tx = 0x1;
-	} else if (priv->antenna_tx == ANTENNA_TX_2) {
-		hw->wiphy->available_antennas_rx = 0x2;
-		hw->wiphy->available_antennas_tx = 0x2;
-	} else {
-		hw->wiphy->available_antennas_rx = 0x4;
-		hw->wiphy->available_antennas_tx = 0x4;
-	}
+	/* These are bitmaps of chains. antenna_tx already is one and
+	 * antenna_rx is a count; 0 means all four for both.
+	 */
+	hw->wiphy->available_antennas_tx =
+		priv->antenna_tx ? priv->antenna_tx : 0xf;
+	hw->wiphy->available_antennas_rx =
+		priv->antenna_rx ? GENMASK(priv->antenna_rx - 1, 0) : 0xf;
 
 	mwl_set_caps(priv);
 
@@ -1028,7 +1039,7 @@ static void mwl_wl_deinit(struct mwl_priv *priv)
 {
 	struct ieee80211_hw *hw = priv->hw;
 
-	timer_delete_sync(&priv->period_timer);
+	timer_shutdown_sync(&priv->period_timer);
 
 	/* Unregistering stops the interfaces, which masks the device's
 	 * interrupts; only then can the handler go.
@@ -1115,6 +1126,9 @@ struct ieee80211_hw *mwl_alloc_hw(int bus_type,
 void mwl_free_hw(struct ieee80211_hw *hw)
 {
 	struct mwl_priv *priv = hw->priv;
+
+	of_node_put(priv->pwr_node);
+	of_node_put(priv->dt_node);
 
 	kfree(priv->stnid);
 	kfree(priv->ampdu);

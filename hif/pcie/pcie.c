@@ -38,6 +38,12 @@
 #endif
 
 #define MAX_WAIT_FW_COMPLETE_ITERATIONS 10000
+/* After this many commands in a row without a response, stop waiting long for
+ * the firmware: callers hold the wiphy mutex, so a hung firmware would stall
+ * everything that configures or queries wireless.
+ */
+#define FW_CMD_HUNG_COUNT               3
+#define FW_CMD_HUNG_ITERATIONS          100
 #define CHECK_BA_TRAFFIC_TIME           HZ  /* 1 sec */
 #define CHECK_TX_DONE_TIME              50  /* msec */
 
@@ -49,6 +55,7 @@ static unsigned int feature = 0x0;
 
 static struct pci_device_id pcie_id_tbl[] = {
 	{ PCI_VDEVICE(MARVELL, 0x2a55),     .driver_data = MWL8864, },
+	{ PCI_VDEVICE(MARVELL, 0xb050),     .driver_data = MWL8864, },
 	{ PCI_VDEVICE(MARVELL, 0x2b38),     .driver_data = MWL8897, },
 	{ PCI_VDEVICE(MARVELL, 0x2b40),     .driver_data = MWL8964, },
 	{ PCI_VDEVICE(MARVELL_EXT, 0x2b42), .driver_data = MWL8997, },
@@ -161,7 +168,7 @@ static bool pcie_chk_adapter(struct pcie_priv *pcie_priv)
 		return false;
 	}
 
-	if (priv->cmd_timeout)
+	if (priv->cmd_timeouts)
 		wiphy_debug(priv->hw->wiphy, "MACREG_REG_INT_CODE: 0x%04x\n",
 			    regval);
 
@@ -181,15 +188,19 @@ static int pcie_wait_complete(struct mwl_priv *priv, unsigned short cmd)
 	unsigned int curr_iteration = MAX_WAIT_FW_COMPLETE_ITERATIONS;
 	unsigned short int_code = 0;
 
+	if (priv->cmd_timeouts >= FW_CMD_HUNG_COUNT)
+		curr_iteration = FW_CMD_HUNG_ITERATIONS;
+
 	do {
 		int_code = le16_to_cpu(*((__le16 *)&priv->pcmd_buf[0]));
 		usleep_range(1000, 2000);
 	} while ((int_code != cmd) && (--curr_iteration) && !priv->rmmod);
 
 	if (curr_iteration == 0) {
-		wiphy_err(priv->hw->wiphy, "cmd 0x%04x=%s timed out\n",
-			  cmd, mwl_fwcmd_get_cmd_string(cmd));
-		wiphy_err(priv->hw->wiphy, "return code: 0x%04x\n", int_code);
+		wiphy_err_ratelimited(priv->hw->wiphy,
+				      "cmd 0x%04x=%s timed out, return code 0x%04x\n",
+				      cmd, mwl_fwcmd_get_cmd_string(cmd),
+				      int_code);
 		return -EIO;
 	}
 
@@ -488,9 +499,10 @@ static int pcie_exec_cmd(struct ieee80211_hw *hw, unsigned short cmd)
 				    cmd, mwl_fwcmd_get_cmd_string(cmd));
 		pcie_send_cmd(pcie_priv);
 		if (pcie_wait_complete(priv, 0x8000 | cmd)) {
-			wiphy_err(priv->hw->wiphy, "timeout: 0x%04x\n", cmd);
 			priv->in_send_cmd = false;
-			priv->cmd_timeout = true;
+			if (++priv->cmd_timeouts == FW_CMD_HUNG_COUNT)
+				wiphy_err(hw->wiphy,
+					  "firmware stopped responding\n");
 			if (priv->heartbeat)
 				vendor_cmd_basic_event(
 					hw->wiphy,
@@ -503,8 +515,12 @@ static int pcie_exec_cmd(struct ieee80211_hw *hw, unsigned short cmd)
 		busy = true;
 	}
 
-	if (!busy)
+	if (!busy) {
 		priv->in_send_cmd = false;
+		if (priv->cmd_timeouts >= FW_CMD_HUNG_COUNT)
+			wiphy_info(hw->wiphy, "firmware responds again\n");
+		priv->cmd_timeouts = 0;
+	}
 
 	return 0;
 }
@@ -1152,7 +1168,7 @@ static void pcie_set_sta_id(struct ieee80211_hw *hw,
 
 	sta_info = mwl_dev_get_sta(sta);
 	stnid = sta_mode ? 0 : sta_info->stnid;
-	pcie_priv->sta_link[stnid] = set ? sta : NULL;
+	rcu_assign_pointer(pcie_priv->sta_link[stnid], set ? sta : NULL);
 }
 
 static void pcie_tx_account(struct mwl_priv *priv,
@@ -1292,14 +1308,20 @@ static void pcie_rx_account(struct mwl_priv *priv,
 			return;
 		break;
 	case RX_RATE_INFO_FORMAT_11B:
-		rate_mcs = utils_get_rate_id(rate & 0xF);
+		/* The rate is the PLCP signal value in units of 100 kb/s
+		 * (10, 20, 55, 110), not an OFDM rate code, so it must not
+		 * be masked. 1 and 2 Mb/s are left out like the basic OFDM
+		 * rates above.
+		 */
+		rate_mcs = utils_get_rate_id(rate);
 		gi = RX_RATE_INFO_LONG_INTERVAL;
-		if ((rate_mcs == 0) || (rate_mcs == 1))
+		if ((rate_mcs != 2) && (rate_mcs != 3))
 			return;
 		break;
 	case RX_RATE_INFO_FORMAT_11N:
-		if ((sig1 & 0x3f) >= 16)
-			return;
+		/* MCS 16-31 are three and four streams, which the AP
+		 * receives too.
+		 */
 		bw = (sig1 >> 7) & 0x1;
 		gi = (sig2 >> 7) & 0x1;
 		rate_mcs = sig1 & 0x3F;
@@ -1309,9 +1331,16 @@ static void pcie_rx_account(struct mwl_priv *priv,
 	case RX_RATE_INFO_FORMAT_11AC:
 		if (((sig2 >> 4) & 0xf) >= 10)
 			return;
-		nss = (sig1 >> 10) & 0x3;
-		if (!nss)
-			return;
+		/* VHT-SIG-A1 B10-B12 hold the space-time streams minus one,
+		 * and STBC (B3) sends each spatial stream on two of them.
+		 * nss is kept as spatial streams minus one.
+		 */
+		nss = (sig1 >> 10) & 0x7;
+		if (sig1 & BIT(3)) {
+			if (!nss) /* STBC needs two */
+				return;
+			nss = (nss + 1) / 2 - 1;
+		}
 		bw = sig1 & 0x3;
 		gi = sig2 & 0x1;
 		rate_mcs = (sig2 >> 4) & 0xF;

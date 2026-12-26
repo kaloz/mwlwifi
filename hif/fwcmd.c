@@ -1071,6 +1071,7 @@ const struct hostcmd_get_hw_spec
 			    "repeat command = %p\n", pcmd);
 	}
 
+	memcpy(&priv->hw_spec, &pcmd->hw_spec, sizeof(priv->hw_spec));
 	mutex_unlock(&priv->fwcmd_mutex);
 
 	return &pcmd->hw_spec;
@@ -1528,8 +1529,9 @@ int mwl_fwcmd_rf_antenna(struct ieee80211_hw *hw, int dir, int antenna)
 				rx_antenna = 0xf;
 			else if (antenna == ANTENNA_RX_3)
 				rx_antenna = 7;
+			/* A bitmap of chains: 4 would be chain C alone. */
 			else if (antenna == ANTENNA_RX_2)
-				rx_antenna = 4;
+				rx_antenna = 3;
 			else
 				rx_antenna = 1;
 
@@ -2240,8 +2242,21 @@ err:
 	return -EIO;
 }
 
-int mwl_fwcmd_set_new_stn_add(struct ieee80211_hw *hw,
-			      struct ieee80211_vif *vif,
+/* The firmware picks the channel width toward a peer from its HT capability.
+ * A peer that can do 40 MHz but is linked at 20 MHz (say a mesh peer at HT20
+ * on an HT40 radio) must not get 40 MHz frames.
+ */
+static u16 mwl_fwcmd_peer_ht_cap(struct ieee80211_sta *sta)
+{
+	u16 cap = sta->deflink.ht_cap.cap;
+
+	if (sta->deflink.bandwidth < IEEE80211_STA_RX_BW_40)
+		cap &= ~(IEEE80211_HT_CAP_SUP_WIDTH_20_40 | IEEE80211_HT_CAP_SGI_40);
+
+	return cap;
+}
+
+int mwl_fwcmd_set_new_stn_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			      struct ieee80211_sta *sta)
 {
 	struct mwl_priv *priv = hw->priv;
@@ -2288,10 +2303,9 @@ int mwl_fwcmd_set_new_stn_add(struct ieee80211_hw *hw,
 				pcmd->peer_info.ht_rates[i] = 0;
 			}
 		}
-		pcmd->peer_info.ht_cap_info = cpu_to_le16(sta->deflink.ht_cap.cap);
-		pcmd->peer_info.mac_ht_param_info =
-			(sta->deflink.ht_cap.ampdu_factor & 3) |
-			((sta->deflink.ht_cap.ampdu_density & 7) << 2);
+		pcmd->peer_info.ht_cap_info = cpu_to_le16(mwl_fwcmd_peer_ht_cap(sta));
+		pcmd->peer_info.mac_ht_param_info = (sta->deflink.ht_cap.ampdu_factor & 3) |
+						    ((sta->deflink.ht_cap.ampdu_density & 7) << 2);
 	}
 
 	if (sta->deflink.vht_cap.vht_supported) {
@@ -2375,10 +2389,9 @@ int mwl_fwcmd_set_new_stn_add_sc4(struct ieee80211_hw *hw,
 				pcmd->peer_info.ht_rates[i] = 0;
 			}
 		}
-		pcmd->peer_info.ht_cap_info = cpu_to_le16(sta->deflink.ht_cap.cap);
-		pcmd->peer_info.mac_ht_param_info =
-			(sta->deflink.ht_cap.ampdu_factor & 3) |
-			((sta->deflink.ht_cap.ampdu_density & 7) << 2);
+		pcmd->peer_info.ht_cap_info = cpu_to_le16(mwl_fwcmd_peer_ht_cap(sta));
+		pcmd->peer_info.mac_ht_param_info = (sta->deflink.ht_cap.ampdu_factor & 3) |
+						    ((sta->deflink.ht_cap.ampdu_density & 7) << 2);
 	}
 
 	if (sta->deflink.vht_cap.vht_supported) {
@@ -3233,7 +3246,13 @@ int mwl_fwcmd_get_ratetable(struct ieee80211_hw *hw, u8 *addr, u8 *rate_table,
 		return -EIO;
 	}
 
-	memcpy(rate_table, &pcmd->sorted_rates_idx_map, size);
+	/* The 88W8864 firmware's reply has no type field: its table starts
+	 * right after the address.
+	 */
+	if (priv->chip_type == MWL8864)
+		memcpy(rate_table, &pcmd->type, size);
+	else
+		memcpy(rate_table, &pcmd->sorted_rates_idx_map, size);
 
 	mutex_unlock(&priv->fwcmd_mutex);
 

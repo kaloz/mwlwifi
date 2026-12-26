@@ -213,6 +213,9 @@ static inline void pcie_tx_skb(struct mwl_priv *priv,
 	tx_desc->type = tx_ctrl->type;
 	tx_desc->xmit_control = tx_ctrl->xmit_control;
 	tx_desc->sap_pkt_info = 0;
+	tx_desc->pkt_ptr = cpu_to_le32(sizeof(struct pcie_tx_desc));
+	tx_desc->status = cpu_to_le32(EAGLE_TXD_STATUS_FW_OWNED);
+	/* The descriptor is part of the mapping: fill it in first. */
 	dma = dma_map_single(&(pcie_priv->pdev)->dev, tx_skb->data,
 			     tx_skb->len, DMA_TO_DEVICE);
 	if (dma_mapping_error(&(pcie_priv->pdev)->dev, dma)) {
@@ -221,8 +224,6 @@ static inline void pcie_tx_skb(struct mwl_priv *priv,
 			  "failed to map pci memory!\n");
 		return;
 	}
-	tx_desc->pkt_ptr = cpu_to_le32(sizeof(struct pcie_tx_desc));
-	tx_desc->status = cpu_to_le32(EAGLE_TXD_STATUS_FW_OWNED);
 	/* make sure all the memory transactions done by cpu were completed */
 	wmb();	/*Data Memory Barrier*/
 
