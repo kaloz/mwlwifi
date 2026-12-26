@@ -610,7 +610,13 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 		}
 	} else {
 		rc = mwl_fwcmd_encryption_remove_key(hw, vif, addr, key);
-		if (vif->type == NL80211_IFTYPE_STATION)
+		/* Group keys come and go with rekeying while the pairwise key
+		 * stays in use. WEP keys aren't marked as pairwise.
+		 */
+		if (vif->type == NL80211_IFTYPE_STATION &&
+		    ((key->flags & IEEE80211_KEY_FLAG_PAIRWISE) ||
+		     key->cipher == WLAN_CIPHER_SUITE_WEP40 ||
+		     key->cipher == WLAN_CIPHER_SUITE_WEP104))
 			mwl_vif->is_hw_crypto_enabled = false;
 		if (rc)
 			goto out;
