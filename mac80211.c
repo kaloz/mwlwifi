@@ -175,6 +175,50 @@ static void mwl_mac80211_stop(struct ieee80211_hw *hw, bool suspend)
 	mwl_hif_tx_return_pkts(hw);
 }
 
+/* The firmware sends the management and multicast frames of the whole radio
+ * at one rate. Use the lowest rate that is basic in every AP and mesh BSS on
+ * the radio, so that the stations of each can receive it, or the lowest rate
+ * if they have none in common. force: set it even if it is unchanged, after
+ * a channel change.
+ */
+static void mwl_mgmt_rate_update(struct ieee80211_hw *hw, bool force)
+{
+	struct mwl_priv *priv = hw->priv;
+	struct ieee80211_channel *chan = hw->conf.chandef.chan;
+	struct ieee80211_vif *vif;
+	struct mwl_vif *mwl_vif;
+	u32 basic = ~0u;
+	int idx, rate;
+
+	if (!chan)
+		return;
+
+	spin_lock_bh(&priv->vif_lock);
+	list_for_each_entry(mwl_vif, &priv->vif_list, list) {
+		vif = container_of((void *)mwl_vif, struct ieee80211_vif,
+				   drv_priv);
+		if ((vif->type == NL80211_IFTYPE_AP ||
+		     vif->type == NL80211_IFTYPE_MESH_POINT) &&
+		    vif->bss_conf.basic_rates)
+			basic &= vif->bss_conf.basic_rates;
+	}
+	spin_unlock_bh(&priv->vif_lock);
+
+	idx = ffs(basic);
+	idx = idx ? idx - 1 : 0;
+	if (chan->band == NL80211_BAND_2GHZ)
+		rate = idx < ARRAY_SIZE(mwl_rates_24) ? mwl_rates_24[idx].hw_value :
+							mwl_rates_24[0].hw_value;
+	else
+		rate = idx < ARRAY_SIZE(mwl_rates_50) ? mwl_rates_50[idx].hw_value :
+							mwl_rates_50[0].hw_value;
+
+	if (!force && rate == priv->mgmt_rate)
+		return;
+	if (!mwl_fwcmd_use_fixed_rate(hw, rate, rate))
+		priv->mgmt_rate = rate;
+}
+
 static int mwl_mac80211_add_interface(struct ieee80211_hw *hw,
 				      struct ieee80211_vif *vif)
 {
@@ -183,9 +227,6 @@ static int mwl_mac80211_add_interface(struct ieee80211_hw *hw,
 	u32 macids_supported;
 	int macid;
 	int rc;
-
-	if (vif->type == NL80211_IFTYPE_MONITOR)
-		priv->rx_decrypt = true;
 
 	switch (vif->type) {
 	case NL80211_IFTYPE_AP:
@@ -221,7 +262,6 @@ static int mwl_mac80211_add_interface(struct ieee80211_hw *hw,
 	mwl_vif->is_hw_crypto_enabled = false;
 	mwl_vif->beacon_info.valid = false;
 	mwl_vif->set_beacon = false;
-	mwl_vif->basic_rate_idx = 0;
 	mwl_vif->broadcast_ssid = 0xFF;
 
 	/* The commands fail only if the firmware doesn't answer. Don't
@@ -282,25 +322,6 @@ static void mwl_mac80211_remove_vif(struct mwl_priv *priv,
 	if (!priv->macids_used)
 		return;
 
-	/* mac80211 suppress 1 monitor interface */
-	if (vif->type == NL80211_IFTYPE_MONITOR) {
-		int counter = 0;
-		struct ieee80211_vif *_vif;
-		spin_lock_bh(&priv->vif_lock);
-		list_for_each_entry(mwl_vif, &priv->vif_list, list) {
-			_vif = container_of((void *)mwl_vif, struct ieee80211_vif,
-					drv_priv);
-
-			if (_vif->type == NL80211_IFTYPE_MONITOR)
-				counter++;
-		}
-		spin_unlock_bh(&priv->vif_lock);
-		/* but if existe more than 1,
-		   so 1 interface is still activ*/
-		if (counter <= 1)
-			priv->rx_decrypt = false;
-	}
-
 	mwl_hif_tx_del_pkts_via_vif(priv->hw, vif);
 
 	priv->macids_used &= ~(1 << mwl_vif->macid);
@@ -330,15 +351,23 @@ static void mwl_mac80211_remove_interface(struct ieee80211_hw *hw,
 	}
 
 	mwl_mac80211_remove_vif(priv, vif);
+	mwl_mgmt_rate_update(hw, false);
 }
 
 static int mwl_mac80211_config(struct ieee80211_hw *hw, int radio_idx,
 			       u32 changed)
 {
+	struct mwl_priv *priv = hw->priv;
 	struct ieee80211_conf *conf = &hw->conf;
 	int rc;
 
 	wiphy_debug(hw->wiphy, "change: 0x%x\n", changed);
+
+	/* Copy decrypted frames to monitor interfaces only while there
+	 * are any: it costs a copy of each frame.
+	 */
+	if (changed & IEEE80211_CONF_CHANGE_MONITOR)
+		priv->rx_decrypt = !!(conf->flags & IEEE80211_CONF_MONITOR);
 
 	if (conf->flags & IEEE80211_CONF_IDLE)
 		rc = mwl_fwcmd_radio_disable(hw);
@@ -349,18 +378,14 @@ static int mwl_mac80211_config(struct ieee80211_hw *hw, int radio_idx,
 		goto out;
 
 	if (changed & IEEE80211_CONF_CHANGE_CHANNEL) {
-		int rate = 0;
-
 		if (conf->chandef.chan->band == NL80211_BAND_2GHZ) {
 			mwl_fwcmd_set_apmode(hw, AP_MODE_2_4GHZ_11AC_MIXED);
 			mwl_fwcmd_set_linkadapt_cs_mode(hw,
 							LINK_CS_STATE_CONSERV);
-			rate = mwl_rates_24[0].hw_value;
 		} else if (conf->chandef.chan->band == NL80211_BAND_5GHZ) {
 			mwl_fwcmd_set_apmode(hw, AP_MODE_11AC);
 			mwl_fwcmd_set_linkadapt_cs_mode(hw,
 							LINK_CS_STATE_AUTO);
-			rate = mwl_rates_50[0].hw_value;
 
 			if (conf->radar_enabled)
 				mwl_fwcmd_set_radar_detect(hw, MONITOR_START);
@@ -372,9 +397,7 @@ static int mwl_mac80211_config(struct ieee80211_hw *hw, int radio_idx,
 		rc = mwl_fwcmd_set_rf_channel(hw, conf);
 		if (rc)
 			goto out;
-		rc = mwl_fwcmd_use_fixed_rate(hw, rate, rate);
-		if (rc)
-			goto out;
+		mwl_mgmt_rate_update(hw, true);
 		rc = mwl_fwcmd_max_tx_power(hw, conf, 0);
 		if (rc)
 			goto out;
@@ -455,27 +478,8 @@ static void mwl_mac80211_bss_info_changed_ap(struct ieee80211_hw *hw,
 		}
 	}
 
-	if (changed & BSS_CHANGED_BASIC_RATES) {
-		int idx;
-		int rate;
-
-		/* Use lowest supported basic rate for multicasts
-		 * and management frames (such as probe responses --
-		 * beacons will always go out at 1 Mb/s).
-		 */
-		idx = ffs(vif->bss_conf.basic_rates);
-		if (idx)
-			idx--;
-		if (mwl_vif->basic_rate_idx != idx) {
-			if (hw->conf.chandef.chan->band == NL80211_BAND_2GHZ)
-				rate = mwl_rates_24[idx].hw_value;
-			else
-				rate = mwl_rates_50[idx].hw_value;
-
-			mwl_fwcmd_use_fixed_rate(hw, rate, rate);
-			mwl_vif->basic_rate_idx = idx;
-		}
-	}
+	if (changed & BSS_CHANGED_BASIC_RATES)
+		mwl_mgmt_rate_update(hw, false);
 
 	if (changed & (BSS_CHANGED_BEACON_INT | BSS_CHANGED_BEACON)) {
 		struct sk_buff *skb;
@@ -494,6 +498,13 @@ static void mwl_mac80211_bss_info_changed_ap(struct ieee80211_hw *hw,
 			}
 		}
 
+		/* The firmware doesn't announce a channel switch itself, so
+		 * give it the beacon with mac80211's channel switch element,
+		 * or clients don't follow the AP.
+		 */
+		if (vif->bss_conf.csa_active)
+			mwl_vif->set_beacon = false;
+
 		if (!mwl_vif->set_beacon) {
 			skb = ieee80211_beacon_get(hw, vif, 0);
 
@@ -502,6 +513,16 @@ static void mwl_mac80211_bss_info_changed_ap(struct ieee80211_hw *hw,
 				dev_kfree_skb_any(skb);
 			}
 			mwl_vif->set_beacon = true;
+		} else {
+			/* Only the elements that changed, e.g. WSC when the
+			 * WPS push button is pressed.
+			 */
+			skb = ieee80211_beacon_get(hw, vif, 0);
+			if (skb) {
+				mwl_fwcmd_update_beacon(hw, vif, skb->data,
+							skb->len);
+				dev_kfree_skb_any(skb);
+			}
 		}
 	}
 
@@ -814,17 +835,20 @@ static int mwl_mac80211_sta_add(struct ieee80211_hw *hw,
 		mwl_fwcmd_set_new_stn_del(hw, vif, sta->addr);
 
 	if (priv->chip_type == MWL8964) {
-		if (use_4addr) {
-			sta_info->wds = true;
-			rc = mwl_fwcmd_set_new_stn_add_sc4(hw, vif, sta,
-							   WDS_MODE);
-		} else
-			rc = mwl_fwcmd_set_new_stn_add_sc4(hw, vif, sta, 0);
+		/* The firmware builds the header of every data frame from
+		 * the station entry, so a WDS entry would send EAPOL as
+		 * 4-address frames, which the AP drops before the port is
+		 * authorized. Add the AP as a plain station and switch it
+		 * in sta_state().
+		 */
+		sta_info->wds_on_authorize =
+			vif->type == NL80211_IFTYPE_STATION && use_4addr;
+		rc = mwl_fwcmd_set_new_stn_add_sc4(hw, vif, sta, 0);
 	} else
 		rc = mwl_fwcmd_set_new_stn_add(hw, vif, sta);
 
 	sta_info->link_sta_mode = (vif->type == NL80211_IFTYPE_STATION) &&
-				  !use_4addr;
+				  (!use_4addr || sta_info->wds_on_authorize);
 	mwl_hif_set_sta_id(hw, sta, sta_info->link_sta_mode, true);
 
 	for (i = 0; i < NUM_WEP_KEYS; i++) {
@@ -847,6 +871,57 @@ static int mwl_mac80211_sta_remove(struct ieee80211_hw *hw,
 		return 0;
 
 	return mwl_mac80211_sta_teardown(hw, vif, sta);
+}
+
+static int mwl_mac80211_sta_authorize_wds(struct ieee80211_hw *hw,
+					  struct ieee80211_vif *vif,
+					  struct ieee80211_sta *sta)
+{
+	struct mwl_vif *mwl_vif = mwl_dev_get_vif(vif);
+	struct mwl_sta *sta_info = mwl_dev_get_sta(sta);
+	int rc;
+
+	rc = mwl_fwcmd_set_new_stn_wds_sc4(hw, mwl_vif->macid, sta->addr);
+	if (rc)
+		return rc;
+
+	/* The firmware now reports the AP's frames under its own station
+	 * ID, as it does for a station that was added in WDS mode.
+	 */
+	mwl_hif_set_sta_id(hw, sta, false, true);
+	mwl_hif_set_sta_id(hw, sta, true, false);
+	sta_info->link_sta_mode = false;
+	WRITE_ONCE(sta_info->wds, true);
+	sta_info->wds_on_authorize = false;
+
+	return 0;
+}
+
+static int mwl_mac80211_sta_state(struct ieee80211_hw *hw,
+				  struct ieee80211_vif *vif,
+				  struct ieee80211_sta *sta,
+				  enum ieee80211_sta_state old_state,
+				  enum ieee80211_sta_state new_state)
+{
+	struct mwl_sta *sta_info = mwl_dev_get_sta(sta);
+
+	/* Add and remove the station where mac80211 would call
+	 * sta_add()/sta_remove(): its capabilities are known by then.
+	 */
+	if (old_state == IEEE80211_STA_AUTH &&
+	    new_state == IEEE80211_STA_ASSOC)
+		return mwl_mac80211_sta_add(hw, vif, sta);
+
+	if (old_state == IEEE80211_STA_ASSOC &&
+	    new_state == IEEE80211_STA_AUTH)
+		return mwl_mac80211_sta_remove(hw, vif, sta);
+
+	if (old_state == IEEE80211_STA_ASSOC &&
+	    new_state == IEEE80211_STA_AUTHORIZED &&
+	    sta_info->wds_on_authorize)
+		return mwl_mac80211_sta_authorize_wds(hw, vif, sta);
+
+	return 0;
 }
 
 static int mwl_mac80211_conf_tx(struct ieee80211_hw *hw,
@@ -1134,8 +1209,7 @@ const struct ieee80211_ops mwl_mac80211_ops = {
 	.configure_filter   = mwl_mac80211_configure_filter,
 	.set_key            = mwl_mac80211_set_key,
 	.set_rts_threshold  = mwl_mac80211_set_rts_threshold,
-	.sta_add            = mwl_mac80211_sta_add,
-	.sta_remove         = mwl_mac80211_sta_remove,
+	.sta_state          = mwl_mac80211_sta_state,
 	.conf_tx            = mwl_mac80211_conf_tx,
 	.get_stats          = mwl_mac80211_get_stats,
 	.get_survey         = mwl_mac80211_get_survey,

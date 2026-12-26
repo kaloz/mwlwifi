@@ -543,6 +543,9 @@ struct hostcmd_cmd_set_fixed_rate {
 	u8 management_rate;
 } __packed;
 
+/* Size of the firmware's SET_IES proprietary element buffer */
+#define MWL_IE_LIST_PROPRIETARY_LEN 112
+
 /* HOSTCMD_CMD_SET_IES */
 struct hostcmd_cmd_set_ies {
 	struct hostcmd_header cmd_hdr;
@@ -553,7 +556,7 @@ struct hostcmd_cmd_set_ies {
 	/*Buffer size same as Generic_Beacon*/
 	u8 ie_list_ht[148];
 	u8 ie_list_vht[24];
-	u8 ie_list_proprietary[112];
+	u8 ie_list_proprietary[MWL_IE_LIST_PROPRIETARY_LEN];
 } __packed;
 
 /* HOSTCMD_CMD_SET_LINKADAPT_CS_MODE */
@@ -637,7 +640,8 @@ union phy_params {
 	struct ds_params ds_param_set;
 } __packed;
 
-struct rsn_ie {
+/* WPA vendor IE (00:50:f2 type 1), not the RSN element */
+struct wpa_ie {
 	u8 elem_id;
 	u8 len;
 	u8 oui_type[4];              /* 00:50:f2:01 */
@@ -710,7 +714,7 @@ struct start_cmd {
 	__le16 cap_info;
 	u8 b_rate_set[SYSADPT_MAX_DATA_RATES_G];
 	u8 op_rate_set[SYSADPT_MAX_DATA_RATES_G];
-	struct rsn_ie rsn_ie;
+	struct wpa_ie wpa_ie;
 	struct rsn48_ie rsn48_ie;
 	struct wmm_param_elem wmm_param;
 	struct country country;

@@ -17,8 +17,10 @@
  * functions.
  */
 
+#include <linux/crc32.h>
 #include <linux/etherdevice.h>
 #include <linux/ctype.h>
+#include <linux/unaligned.h>
 
 #include "sysadpt.h"
 #include "core.h"
@@ -394,6 +396,48 @@ static u8 mwl_fwcmd_get_160m_pri_chnl(u8 channel)
 	return act_primary;
 }
 
+/* The firmware builds the beacon itself out of what HOSTCMD_CMD_SET_IES and
+ * HOSTCMD_CMD_AP_BEACON give it, rather than transmitting the template that
+ * mac80211 hands us. HT/VHT elements, RSN/WPA, rates, country and so on each
+ * go into dedicated fields of those commands, so they have to be picked out
+ * of the template here. The firmware generates SSID, DS parameters, TIM and
+ * ERP on its own. It does not announce a channel switch (88W8964 firmware
+ * 9.3.2.12), so the channel switch elements are passed on like the rest.
+ *
+ * Anything else (elements added by newer hostapd features, vendor elements
+ * and so on) goes into the proprietary element list, which the firmware
+ * copies into the beacon as is. That list has a fixed size, so elements that
+ * do not fit are dropped with a warning instead of silently.
+ */
+static bool mwl_fwcmd_ie_is_fw_generated(u8 id)
+{
+	switch (id) {
+	case WLAN_EID_SSID:
+	case WLAN_EID_DS_PARAMS:
+	case WLAN_EID_TIM:
+	case WLAN_EID_IBSS_PARAMS:
+	case WLAN_EID_TPC_REPORT:
+	case WLAN_EID_QUIET:
+	case WLAN_EID_SECONDARY_CHANNEL_OFFSET:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static void mwl_fwcmd_add_other_ie(struct beacon_info *beacon_info,
+				   const u8 *ie, u16 len)
+{
+	if (beacon_info->ie_other_len + len >
+	    sizeof(beacon_info->ie_list_other)) {
+		beacon_info->ie_other_dropped = true;
+		return;
+	}
+
+	memcpy(beacon_info->ie_list_other + beacon_info->ie_other_len, ie, len);
+	beacon_info->ie_other_len += len;
+}
+
 static void mwl_fwcmd_parse_beacon(struct mwl_priv *priv,
 				   struct mwl_vif *vif, u8 *beacon, int len)
 {
@@ -418,6 +462,11 @@ static void mwl_fwcmd_parse_beacon(struct mwl_priv *priv,
 
 	beacon_info->cap_info = le16_to_cpu(mgmt->u.beacon.capab_info);
 	beacon_info->power_constraint = 0;
+	/* crc32_le() took a u8 pointer before 6.14 */
+	beacon_info->crc = crc32_le(~0, beacon + offsetof(struct ieee80211_mgmt,
+							  u.beacon.beacon_int),
+				    sizeof(mgmt->u.beacon.beacon_int) +
+				    sizeof(mgmt->u.beacon.capab_info));
 
 	pos = (u8 *)mgmt->u.beacon.variable;
 	left = len - baselen;
@@ -538,54 +587,46 @@ static void mwl_fwcmd_parse_beacon(struct mwl_priv *priv,
 			}
 			break;
 		case WLAN_EID_VENDOR_SPECIFIC:
-			if ((pos[0] == 0x00) && (pos[1] == 0x50) &&
-			    (pos[2] == 0xf2)) {
-				if (pos[3] == 0x01) {
-					beacon_info->ie_rsn_len = (elen + 2);
-					beacon_info->ie_rsn_ptr = (pos - 2);
-				}
+			if (elen < 4 ||
+			    get_unaligned_be24(pos) != WLAN_OUI_MICROSOFT) {
+				mwl_fwcmd_add_other_ie(beacon_info, pos - 2,
+						       elen + 2);
+				break;
+			}
 
-				if (pos[3] == 0x02) {
-					beacon_info->ie_wmm_len = (elen + 2);
-					beacon_info->ie_wmm_ptr = (pos - 2);
-				}
-
-				if (pos[3] == 0x04) {
-					beacon_info->ie_wsc_len = (elen + 2);
-					beacon_info->ie_wsc_ptr = (pos - 2);
-				}
-			} else {
-				beacon_info->ie_vendor_len = (elen + 2);
-				beacon_info->ie_vendor_ptr = (pos - 2);
- 			}
-			break;
-		case WLAN_EID_NEIGHBOR_REPORT:
-			beacon_info->ie_neighbor_report_len = (elen + 2);
-			beacon_info->ie_neighbor_report_ptr = (pos - 2);
-			break;
-		case WLAN_EID_FAST_BSS_TRANSITION:
-			beacon_info->ie_fast_bss_transition_len = (elen + 2);
-			beacon_info->ie_fast_bss_transition_ptr = (pos - 2);
-			break;
-		case WLAN_EID_MEASURE_REQUEST:
-			beacon_info->ie_measure_request_len = (elen + 2);
-			beacon_info->ie_measure_request_ptr = (pos - 2);
-			break;
-		case WLAN_EID_MEASURE_REPORT:
-			beacon_info->ie_measure_report_len = (elen + 2);
-			beacon_info->ie_measure_report_ptr = (pos - 2);
-			break;
-		case WLAN_EID_ERP_INFO:
-			beacon_info->ie_erp_info_len = (elen + 2);
-			beacon_info->ie_erp_info_ptr = (pos - 2);
-			break;
-		case WLAN_EID_MMIE:
-			beacon_info->ie_mmie_len = (elen + 2);
-			beacon_info->ie_mmie_ptr = (pos - 2);
+			switch (pos[3]) {
+			case WLAN_OUI_TYPE_MICROSOFT_WPA:
+				beacon_info->ie_wpa_len = (elen + 2);
+				beacon_info->ie_wpa_ptr = (pos - 2);
+				break;
+			case WLAN_OUI_TYPE_MICROSOFT_WMM:
+				beacon_info->ie_wmm_len = (elen + 2);
+				beacon_info->ie_wmm_ptr = (pos - 2);
+				break;
+			case WLAN_OUI_TYPE_MICROSOFT_WPS:
+				beacon_info->ie_wsc_len = (elen + 2);
+				beacon_info->ie_wsc_ptr = (pos - 2);
+				break;
+			default:
+				mwl_fwcmd_add_other_ie(beacon_info, pos - 2,
+						       elen + 2);
+				break;
+			}
 			break;
 		default:
+			if (!mwl_fwcmd_ie_is_fw_generated(id))
+				mwl_fwcmd_add_other_ie(beacon_info, pos - 2,
+						       elen + 2);
 			break;
 		}
+
+		/* What the firmware builds itself or gets by its own command
+		 * doesn't need the BSS to be set up again when it changes.
+		 */
+		if (!mwl_fwcmd_ie_is_fw_generated(id) &&
+		    pos - 2 != beacon_info->ie_wsc_ptr)
+			beacon_info->crc = crc32_le(beacon_info->crc, pos - 2,
+						    elen + 2);
 
 		left -= elen;
 		pos += elen;
@@ -627,7 +668,7 @@ static int mwl_fwcmd_set_ies(struct mwl_priv *priv, struct mwl_vif *mwl_vif)
 {
 	struct hostcmd_cmd_set_ies *pcmd;
 	struct beacon_info *beacon = &mwl_vif->beacon_info;
-	u16 ie_list_len_proprietary = 0;
+	u16 ie_len = 0, off, elem_len;
 	bool ok = true;
 
 	if (beacon->ie_ht_len > sizeof(pcmd->ie_list_ht))
@@ -653,60 +694,47 @@ static int mwl_fwcmd_set_ies(struct mwl_priv *priv, struct mwl_vif *mwl_vif)
 	memcpy(pcmd->ie_list_vht, beacon->ie_vht_ptr, beacon->ie_vht_len);
 	pcmd->ie_list_len_vht = cpu_to_le16(beacon->ie_vht_len);
 
-	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
-				  beacon->ie_meshid_ptr, beacon->ie_meshid_len);
-	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
-				  beacon->ie_meshcfg_ptr,
+	ok &= mwl_fwcmd_append_ie(pcmd, &ie_len, beacon->ie_meshid_ptr,
+				  beacon->ie_meshid_len);
+	ok &= mwl_fwcmd_append_ie(pcmd, &ie_len, beacon->ie_meshcfg_ptr,
 				  beacon->ie_meshcfg_len);
-	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
-				  beacon->ie_meshchsw_ptr,
+	ok &= mwl_fwcmd_append_ie(pcmd, &ie_len, beacon->ie_meshchsw_ptr,
 				  beacon->ie_meshchsw_len);
 	if (priv->chip_type == MWL8897)
-		ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
-					  beacon->ie_wmm_ptr,
+		ok &= mwl_fwcmd_append_ie(pcmd, &ie_len, beacon->ie_wmm_ptr,
 					  beacon->ie_wmm_len);
 	/* Without the RSN element, the beacon would advertise an open
 	 * network, so fail rather than drop it.
 	 */
 	if (mwl_fwcmd_rsn_in_set_ies(priv) &&
-	    !mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
-				 beacon->ie_rsn48_ptr, beacon->ie_rsn48_len)) {
+	    !mwl_fwcmd_append_ie(pcmd, &ie_len, beacon->ie_rsn48_ptr,
+				 beacon->ie_rsn48_len)) {
 		mutex_unlock(&priv->fwcmd_mutex);
 		wiphy_err(priv->hw->wiphy,
 			  "RSN element does not fit in the firmware limit of %zu bytes\n",
 			  sizeof(pcmd->ie_list_proprietary));
 		return -EINVAL;
 	}
-	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
-				  beacon->ie_mde_ptr, beacon->ie_mde_len);
-	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
-				  beacon->ie_rsnx_ptr, beacon->ie_rsnx_len);
-	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
-				  beacon->ie_vendor_ptr, beacon->ie_vendor_len);
-	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
-				  beacon->ie_neighbor_report_ptr,
-				  beacon->ie_neighbor_report_len);
-	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
-				  beacon->ie_fast_bss_transition_ptr,
-				  beacon->ie_fast_bss_transition_len);
-	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
-				  beacon->ie_measure_request_ptr,
-				  beacon->ie_measure_request_len);
-	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
-				  beacon->ie_measure_report_ptr,
-				  beacon->ie_measure_report_len);
-	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
-				  beacon->ie_erp_info_ptr,
-				  beacon->ie_erp_info_len);
-	ok &= mwl_fwcmd_append_ie(pcmd, &ie_list_len_proprietary,
-				  beacon->ie_mmie_ptr, beacon->ie_mmie_len);
+	ok &= mwl_fwcmd_append_ie(pcmd, &ie_len, beacon->ie_mde_ptr,
+				  beacon->ie_mde_len);
+	ok &= mwl_fwcmd_append_ie(pcmd, &ie_len, beacon->ie_rsnx_ptr,
+				  beacon->ie_rsnx_len);
+	/* Append the remaining elements one at a time, so that the ones
+	 * that still fit after the above make it into the beacon.
+	 */
+	for (off = 0; off < beacon->ie_other_len; off += elem_len) {
+		elem_len = 2 + beacon->ie_list_other[off + 1];
+		ok &= mwl_fwcmd_append_ie(pcmd, &ie_len,
+					  beacon->ie_list_other + off,
+					  elem_len);
+	}
 
-	if (!ok)
+	if (!ok || beacon->ie_other_dropped)
 		wiphy_warn_ratelimited(priv->hw->wiphy,
 				       "beacon elements exceed the firmware limit of %zu bytes, some were dropped\n",
 				       sizeof(pcmd->ie_list_proprietary));
 
-	pcmd->ie_list_len_proprietary = cpu_to_le16(ie_list_len_proprietary);
+	pcmd->ie_list_len_proprietary = cpu_to_le16(ie_len);
 
 	if (mwl_hif_exec_cmd(priv->hw, HOSTCMD_CMD_SET_IES)) {
 		mutex_unlock(&priv->fwcmd_mutex);
@@ -739,7 +767,7 @@ static int mwl_fwcmd_set_ap_beacon(struct mwl_priv *priv,
 	    (sizeof(pcmd->start_cmd.wmm_param) + 1))
 		goto ielenerr;
 
-	if (mwl_vif->beacon_info.ie_rsn_len > sizeof(pcmd->start_cmd.rsn_ie))
+	if (mwl_vif->beacon_info.ie_wpa_len > sizeof(pcmd->start_cmd.wpa_ie))
 		goto ielenerr;
 
 	if (!mwl_fwcmd_rsn_in_set_ies(priv) &&
@@ -775,8 +803,8 @@ static int mwl_fwcmd_set_ap_beacon(struct mwl_priv *priv,
 	memcpy(&pcmd->start_cmd.wmm_param, mwl_vif->beacon_info.ie_wmm_ptr,
 	       mwl_vif->beacon_info.ie_wmm_len);
 
-	memcpy(&pcmd->start_cmd.rsn_ie, mwl_vif->beacon_info.ie_rsn_ptr,
-	       mwl_vif->beacon_info.ie_rsn_len);
+	memcpy(&pcmd->start_cmd.wpa_ie, mwl_vif->beacon_info.ie_wpa_ptr,
+	       mwl_vif->beacon_info.ie_wpa_len);
 
 	if (!mwl_fwcmd_rsn_in_set_ies(priv))
 		memcpy(&pcmd->start_cmd.rsn48_ie,
@@ -2208,17 +2236,63 @@ int mwl_fwcmd_bss_start(struct ieee80211_hw *hw,
 	return 0;
 }
 
-int mwl_fwcmd_set_beacon(struct ieee80211_hw *hw,
-			 struct ieee80211_vif *vif, u8 *beacon, int len)
+/* Give the firmware the WSC element of the parsed beacon; with @if_changed
+ * only when it differs from the one it has.
+ */
+static int mwl_fwcmd_update_wsc(struct ieee80211_hw *hw,
+				struct mwl_vif *mwl_vif, bool if_changed)
+{
+	struct beacon_info *b_inf = &mwl_vif->beacon_info;
+	u8 len = min_t(size_t, b_inf->ie_wsc_len, sizeof(mwl_vif->wsc_ie));
+
+	if (if_changed && len == mwl_vif->wsc_ie_len &&
+	    (!len || !memcmp(b_inf->ie_wsc_ptr, mwl_vif->wsc_ie, len)))
+		return 0;
+
+	if (mwl_fwcmd_set_wsc_ie(hw, b_inf->ie_wsc_len, b_inf->ie_wsc_ptr))
+		return -EIO;
+
+	memcpy(mwl_vif->wsc_ie, b_inf->ie_wsc_ptr, len);
+	mwl_vif->wsc_ie_len = len;
+
+	return 0;
+}
+
+/* Push the parsed beacon contents to the firmware. */
+static int mwl_fwcmd_apply_beacon(struct ieee80211_hw *hw,
+				  struct ieee80211_vif *vif)
 {
 	struct mwl_priv *priv = hw->priv;
-	struct mwl_vif *mwl_vif;
-	struct beacon_info *b_inf;
-	u8 *data, *old;
-	int rc;
+	struct mwl_vif *mwl_vif = mwl_dev_get_vif(vif);
+	struct beacon_info *b_inf = &mwl_vif->beacon_info;
 
-	mwl_vif = mwl_dev_get_vif(vif);
-	b_inf = &mwl_vif->beacon_info;
+	if (mwl_fwcmd_set_ies(priv, mwl_vif))
+		return -EIO;
+
+	if (mwl_fwcmd_update_wsc(hw, mwl_vif, false))
+		return -EIO;
+
+	if (mwl_fwcmd_set_ap_beacon(priv, mwl_vif, &vif->bss_conf))
+		return -EIO;
+
+	if (mwl_fwcmd_set_spectrum_mgmt(priv, !!(b_inf->cap_info &
+					WLAN_CAPABILITY_SPECTRUM_MGMT)))
+		return -EIO;
+
+	if (b_inf->power_constraint &&
+	    mwl_fwcmd_set_power_constraint(priv, b_inf->power_constraint))
+		return -EIO;
+
+	if (mwl_fwcmd_set_country_code(priv, mwl_vif, &vif->bss_conf))
+		return -EIO;
+
+	return 0;
+}
+
+static int mwl_fwcmd_store_beacon(struct mwl_priv *priv,
+				  struct mwl_vif *mwl_vif, u8 *beacon, int len)
+{
+	u8 *data, *old;
 
 	/* beacon_info points into the template, and debugfs reads it after
 	 * the caller has freed the skb, so keep a copy for the vif.
@@ -2234,43 +2308,56 @@ int mwl_fwcmd_set_beacon(struct ieee80211_hw *hw,
 	spin_unlock_bh(&priv->vif_lock);
 	kfree(old);
 
-	if (!b_inf->valid)
-		goto err;
-
-	if (mwl_fwcmd_set_ies(priv, mwl_vif))
-		goto err;
-
-	if (mwl_fwcmd_set_wsc_ie(hw, b_inf->ie_wsc_len, b_inf->ie_wsc_ptr))
-		goto err;
-
-	if (mwl_fwcmd_set_ap_beacon(priv, mwl_vif, &vif->bss_conf))
-		goto err;
-
-	if (b_inf->cap_info & WLAN_CAPABILITY_SPECTRUM_MGMT)
-		rc = mwl_fwcmd_set_spectrum_mgmt(priv, true);
-	else
-		rc = mwl_fwcmd_set_spectrum_mgmt(priv, false);
-	if (rc)
-		goto err;
-
-	if (b_inf->power_constraint)
-		rc = mwl_fwcmd_set_power_constraint(priv,
-						    b_inf->power_constraint);
-	if (rc)
-		goto err;
-
-	if (mwl_fwcmd_set_country_code(priv, mwl_vif, &vif->bss_conf))
-		goto err;
-
-	b_inf->valid = false;
-
 	return 0;
+}
 
-err:
+int mwl_fwcmd_set_beacon(struct ieee80211_hw *hw,
+			 struct ieee80211_vif *vif, u8 *beacon, int len)
+{
+	struct mwl_vif *mwl_vif = mwl_dev_get_vif(vif);
+	struct beacon_info *b_inf = &mwl_vif->beacon_info;
+	int rc;
 
+	rc = mwl_fwcmd_store_beacon(hw->priv, mwl_vif, beacon, len);
+	if (rc)
+		return rc;
+
+	rc = b_inf->valid ? mwl_fwcmd_apply_beacon(hw, vif) : -EIO;
+	b_inf->valid = false;
+	if (!rc)
+		mwl_vif->beacon_crc = b_inf->crc;
+
+	return rc;
+}
+
+/* The firmware builds the beacon itself from what mwl_fwcmd_set_beacon()
+ * gave it, and takes new elements only with the BSS start command. hostapd
+ * changes some while the BSS runs (vendor elements, BSS load, HT operation
+ * protection, WSC): send WSC on its own, and the rest again when it changed.
+ */
+int mwl_fwcmd_update_beacon(struct ieee80211_hw *hw,
+			    struct ieee80211_vif *vif, u8 *beacon, int len)
+{
+	struct mwl_vif *mwl_vif = mwl_dev_get_vif(vif);
+	struct beacon_info *b_inf = &mwl_vif->beacon_info;
+	int rc;
+
+	rc = mwl_fwcmd_store_beacon(hw->priv, mwl_vif, beacon, len);
+	if (rc)
+		return rc;
+
+	if (!b_inf->valid)
+		return -EIO;
 	b_inf->valid = false;
 
-	return -EIO;
+	if (b_inf->crc == mwl_vif->beacon_crc)
+		return mwl_fwcmd_update_wsc(hw, mwl_vif, true);
+
+	rc = mwl_fwcmd_apply_beacon(hw, vif);
+	if (!rc)
+		mwl_vif->beacon_crc = b_inf->crc;
+
+	return rc;
 }
 
 /* The firmware picks the channel width toward a peer from its HT capability.
@@ -2461,7 +2548,7 @@ int mwl_fwcmd_set_new_stn_add_sc4(struct ieee80211_hw *hw,
 	return 0;
 }
 
-int mwl_fwcmd_set_new_stn_wds_sc4(struct ieee80211_hw *hw, u8 *addr)
+int mwl_fwcmd_set_new_stn_wds_sc4(struct ieee80211_hw *hw, u8 macid, u8 *addr)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct hostcmd_cmd_set_new_stn_sc4 *pcmd;
@@ -2473,6 +2560,7 @@ int mwl_fwcmd_set_new_stn_wds_sc4(struct ieee80211_hw *hw, u8 *addr)
 	memset(pcmd, 0x00, sizeof(*pcmd));
 	pcmd->cmd_hdr.cmd = cpu_to_le16(HOSTCMD_CMD_SET_NEW_STN);
 	pcmd->cmd_hdr.len = cpu_to_le16(sizeof(*pcmd));
+	pcmd->cmd_hdr.macid = macid;
 
 	pcmd->action = cpu_to_le16(HOSTCMD_ACT_STA_ACTION_MODIFY);
 	ether_addr_copy(pcmd->mac_addr, addr);

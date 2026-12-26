@@ -226,6 +226,7 @@ struct mwl_priv {
 
 	bool use_short_slot;
 	bool use_short_preamble;
+	int mgmt_rate; /* SET_FIXED_RATE management/multicast rate */
 
 	struct {
 		enum mwl_bus bus;
@@ -373,6 +374,8 @@ struct mwl_priv {
 
 struct beacon_info {
 	bool valid;
+	/* of the elements the BSS has to be set up again for */
+	u32 crc;
 	u16 cap_info;
 	u8 power_constraint;
 	u8 b_rate_set[SYSADPT_MAX_DATA_RATES_G];
@@ -381,7 +384,7 @@ struct beacon_info {
 	u8 ie_list_vht[24];
 	u8 *ie_wmm_ptr;
 	u8 *ie_wsc_ptr;
-	u8 *ie_rsn_ptr;
+	u8 *ie_wpa_ptr;
 	u8 *ie_rsn48_ptr;
 	u8 *ie_mde_ptr;
 	u8 *ie_rsnx_ptr;
@@ -391,18 +394,11 @@ struct beacon_info {
 	u8 *ie_meshid_ptr;
 	u8 *ie_meshcfg_ptr;
 	u8 *ie_meshchsw_ptr;
-	u8 *ie_vendor_ptr;
-	u8 *ie_fast_bss_transition_ptr;
-	u8 *ie_neighbor_report_ptr;
-	u8 *ie_measure_request_ptr;
-	u8 *ie_measure_report_ptr;
-	u8 *ie_erp_info_ptr;
-	u8 *ie_mmie_ptr;
 
 	/* An element with its header can be 257 bytes long. */
 	u16 ie_wmm_len;
 	u16 ie_wsc_len;
-	u16 ie_rsn_len;
+	u16 ie_wpa_len;
 	u16 ie_rsn48_len;
 	u16 ie_mde_len;
 	u16 ie_rsnx_len;
@@ -412,13 +408,10 @@ struct beacon_info {
 	u16 ie_meshid_len;
 	u16 ie_meshcfg_len;
 	u16 ie_meshchsw_len;
-	u16 ie_vendor_len;
-	u16 ie_fast_bss_transition_len;
-	u16 ie_neighbor_report_len;
-	u16 ie_measure_request_len;
-	u16 ie_measure_report_len;
-	u16 ie_erp_info_len;
-	u16 ie_mmie_len;
+	/* Elements not handled above, passed through to the firmware */
+	u8 ie_list_other[MWL_IE_LIST_PROPRIETARY_LEN];
+	u8 ie_other_len;
+	bool ie_other_dropped;
 };
 
 struct mwl_vif {
@@ -438,7 +431,13 @@ struct mwl_vif {
 	struct beacon_info beacon_info;
 	u8 *beacon_data;             /* copy of the template beacon_info points into */
 	bool set_beacon;
-	int basic_rate_idx;
+	/* WSC element last given to the firmware, see
+	 * mwl_fwcmd_update_beacon()
+	 */
+	u8 wsc_ie[WSC_IE_MAX_LENGTH];
+	u8 wsc_ie_len;
+	/* beacon_info.crc of the beacon the firmware has */
+	u32 beacon_crc;
 	u8 broadcast_ssid;
 };
 
@@ -498,6 +497,11 @@ struct mwl_sta {
 	u16 stnid;
 	u16 sta_stnid;
 	bool wds;
+	/* A 4-address station's AP: switch the firmware entry to WDS once
+	 * the port is authorized, so that EAPOL goes out as 3-address
+	 * frames like mac80211 sends it.
+	 */
+	bool wds_on_authorize;
 	/* How the station was linked by set_sta_id(), so that removing it
 	 * clears the same slot.
 	 */
