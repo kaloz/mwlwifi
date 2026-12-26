@@ -648,6 +648,17 @@ void pcie_8864_tx_xmit(struct ieee80211_hw *hw,
 	tx_info = IEEE80211_SKB_CB(skb);
 	mwl_vif = mwl_dev_get_vif(tx_info->control.vif);
 
+	/* A station that moved to another BSS is gone from the firmware:
+	 * send management frames to it as to an unknown station.
+	 */
+	if (sta && READ_ONCE(mwl_dev_get_sta(sta)->fw_removed)) {
+		if (!ieee80211_is_mgmt(wh->frame_control)) {
+			ieee80211_free_txskb(hw, skb);
+			return;
+		}
+		sta = NULL;
+	}
+
 	if (ieee80211_is_data_qos(wh->frame_control))
 		qos = le16_to_cpu(*((__le16 *)ieee80211_get_qos_ctl(wh)));
 	else

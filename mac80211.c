@@ -678,11 +678,12 @@ static void mwl_mac80211_remove_sta_key(struct ieee80211_hw *hw,
 			   sta->addr);
 }
 
-/* The 88W8964 firmware doesn't cope with a station on two BSSes: when it is
- * removed from the first one, which hostapd does a few seconds after the
- * station has moved, it stops working on the second one too. So take it out
- * of the first one before adding it to the second. mac80211 keeps the old
- * station until hostapd removes it; the firmware isn't told about that.
+/* The 88W8864 and 88W8964 firmware don't cope with a station on two BSSes:
+ * when it is removed from the first one, which hostapd does a few seconds
+ * after the station has moved, it stops working on the second one too. So
+ * take it out of the first one before adding it to the second. mac80211
+ * keeps the old station until hostapd removes it; the firmware isn't told
+ * about that.
  */
 static void mwl_mac80211_sta_evict(struct ieee80211_hw *hw, u8 *addr)
 {
@@ -725,7 +726,8 @@ static int mwl_mac80211_sta_add(struct ieee80211_hw *hw,
 	if (vif->type == NL80211_IFTYPE_STATION)
 		sta->aid = 1;
 	mwl_vif = mwl_dev_get_vif(vif);
-	if (priv->chip_type == MWL8964 && vif->type == NL80211_IFTYPE_AP)
+	if ((priv->chip_type == MWL8964 || priv->chip_type == MWL8864) &&
+	    vif->type == NL80211_IFTYPE_AP)
 		mwl_mac80211_sta_evict(hw, sta->addr);
 	stnid = utils_assign_stnid(priv, mwl_vif->macid, sta->aid);
 	if (!stnid)
