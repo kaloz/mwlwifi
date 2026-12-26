@@ -225,6 +225,7 @@ static int pcie_init_8997(struct ieee80211_hw *hw)
 	tasklet_init(&pcie_priv->tx_done_task,
 		     (void *)pcie_8997_tx_done_task, (unsigned long)hw);
 	tasklet_disable(&pcie_priv->tx_done_task);
+	pcie_priv->data_tasks_killed = false;
 	spin_lock_init(&pcie_priv->tx_desc_lock);
 	pcie_priv->napi_dev = alloc_netdev_dummy(0);
 	if (!pcie_priv->napi_dev)
@@ -324,6 +325,7 @@ static int pcie_init_8864(struct ieee80211_hw *hw)
 	tasklet_disable(&pcie_priv->tx_task);
 	tasklet_init(&pcie_priv->tx_done_task, (void *)pcie_8864_tx_done_task, (unsigned long)hw);
 	tasklet_disable(&pcie_priv->tx_done_task);
+	pcie_priv->data_tasks_killed = false;
 	spin_lock_init(&pcie_priv->tx_desc_lock);
 	pcie_priv->napi_dev = alloc_netdev_dummy(0);
 	if (!pcie_priv->napi_dev)
@@ -416,13 +418,23 @@ static void pcie_deinit_8997(struct ieee80211_hw *hw)
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 
-	pcie_8997_rx_deinit(hw);
-	pcie_8997_tx_deinit(hw);
+	/* Stop the firmware before freeing the buffers it may still use. */
+	pcie_reset(hw);
+
+	/* The tasklets are disabled while the radio is stopped, and
+	 * tasklet_kill() never returns for one that was scheduled in the
+	 * meantime. Let them run, as no-ops, so they can be killed.
+	 */
+	pcie_priv->data_tasks_killed = true;
+	tasklet_enable(&pcie_priv->tx_task);
+	tasklet_enable(&pcie_priv->tx_done_task);
 	tasklet_kill(&pcie_priv->tx_done_task);
 	tasklet_kill(&pcie_priv->tx_task);
+
+	pcie_8997_rx_deinit(hw);
+	pcie_8997_tx_deinit(hw);
 	netif_napi_del(&pcie_priv->napi);
 	free_netdev(pcie_priv->napi_dev);
-	pcie_reset(hw);
 }
 
 static void pcie_deinit_8864(struct ieee80211_hw *hw)
@@ -430,13 +442,23 @@ static void pcie_deinit_8864(struct ieee80211_hw *hw)
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 
-	pcie_8864_rx_deinit(hw);
-	pcie_8864_tx_deinit(hw);
+	/* Stop the firmware before freeing the buffers it may still use. */
+	pcie_reset(hw);
+
+	/* The tasklets are disabled while the radio is stopped, and
+	 * tasklet_kill() never returns for one that was scheduled in the
+	 * meantime. Let them run, as no-ops, so they can be killed.
+	 */
+	pcie_priv->data_tasks_killed = true;
+	tasklet_enable(&pcie_priv->tx_task);
+	tasklet_enable(&pcie_priv->tx_done_task);
 	tasklet_kill(&pcie_priv->tx_done_task);
 	tasklet_kill(&pcie_priv->tx_task);
+
+	pcie_8864_rx_deinit(hw);
+	pcie_8864_tx_deinit(hw);
 	netif_napi_del(&pcie_priv->napi);
 	free_netdev(pcie_priv->napi_dev);
-	pcie_reset(hw);
 }
 
 static int pcie_get_info(struct ieee80211_hw *hw, char *buf, size_t size)
@@ -880,6 +902,7 @@ static int pcie_init_ndp(struct ieee80211_hw *hw)
 	pcie_priv->is_tx_schedule = false;
 	pcie_priv->recv_limit = MAX_NUM_RX_DESC;
 	pcie_priv->is_rx_schedule = false;
+	pcie_priv->data_tasks_killed = false;
 
 	rc = pcie_tx_init_ndp(hw);
 	if (rc) {
@@ -955,11 +978,21 @@ static void pcie_deinit_ndp(struct ieee80211_hw *hw)
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 
-	pcie_rx_deinit_ndp(hw);
-	pcie_tx_deinit_ndp(hw);
+	/* Stop the firmware before freeing the buffers it may still use. */
+	pcie_reset(hw);
+
+	/* The tasklets are disabled while the radio is stopped, and
+	 * tasklet_kill() never returns for one that was scheduled in the
+	 * meantime. Let them run, as no-ops, so they can be killed.
+	 */
+	pcie_priv->data_tasks_killed = true;
+	tasklet_enable(&pcie_priv->rx_task);
+	tasklet_enable(&pcie_priv->tx_task);
 	tasklet_kill(&pcie_priv->rx_task);
 	tasklet_kill(&pcie_priv->tx_task);
-	pcie_reset(hw);
+
+	pcie_rx_deinit_ndp(hw);
+	pcie_tx_deinit_ndp(hw);
 }
 
 static int pcie_get_info_ndp(struct ieee80211_hw *hw, char *buf, size_t size)
