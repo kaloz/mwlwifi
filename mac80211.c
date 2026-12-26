@@ -77,9 +77,9 @@ static void mwl_get_rateinfo(struct mwl_priv *priv, u8 *addr,
 	rate_info = le32_to_cpu(*(__le32 *)rate_idx);
 	tx_hist_data = &sta_info->tx_hist.su_rate[0];
 	while (rate_info) {
-		if (idx < SYSADPT_MAX_RATE_ADAPT_RATES)
-			tx_hist_data[idx].rateinfo = rate_info;
-		idx++;
+		tx_hist_data[idx].rateinfo = rate_info;
+		if (++idx == SYSADPT_MAX_RATE_ADAPT_RATES)
+			break;
 		rate_idx += (2 * sizeof(__le32));
 		rate_info = le32_to_cpu(*(__le32 *)rate_idx);
 	}

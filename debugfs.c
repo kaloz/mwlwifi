@@ -1511,7 +1511,7 @@ static ssize_t mwl_debugfs_ratetable_read(struct file *file, char __user *ubuf,
 	idx = 0;
 	rate_idx = rate_table;
 	rate_info = le32_to_cpu(*(__le32 *)rate_idx);
-	while (rate_info) {
+	while (rate_info && idx < SYSADPT_MAX_RATE_ADAPT_RATES) {
 		fmt = rate_info & MWL_TX_RATE_FORMAT_MASK;
 		stbc = (rate_info & MWL_TX_RATE_STBC_MASK) >>
 			MWL_TX_RATE_STBC_SHIFT;
@@ -1558,7 +1558,8 @@ static ssize_t mwl_debugfs_ratetable_read(struct file *file, char __user *ubuf,
 
 		idx++;
 		rate_idx += (2 * sizeof(__le32));
-		rate_info = le32_to_cpu(*(__le32 *)rate_idx);
+		if (idx < SYSADPT_MAX_RATE_ADAPT_RATES)
+			rate_info = le32_to_cpu(*(__le32 *)rate_idx);
 	}
 
 	kfree(rate_table);
