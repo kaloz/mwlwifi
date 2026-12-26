@@ -553,6 +553,18 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 
 	wh = (struct ieee80211_hdr *)skb->data;
 
+	/* There is no queue for a station that moved to another BSS. Send
+	 * management frames as to a station the firmware doesn't know.
+	 */
+	if (sta_info && READ_ONCE(sta_info->fw_removed)) {
+		if (!ieee80211_is_mgmt(wh->frame_control)) {
+			ieee80211_free_txskb(hw, skb);
+			return;
+		}
+		sta = NULL;
+		sta_info = NULL;
+	}
+
 	if (ieee80211_is_data_qos(wh->frame_control))
 		qos = le16_to_cpu(*((__le16 *)ieee80211_get_qos_ctl(wh)));
 	else

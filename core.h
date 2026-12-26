@@ -500,6 +500,10 @@ struct mwl_sta {
 	 * clears the same slot.
 	 */
 	bool link_sta_mode;
+	/* Taken out of the firmware because the station moved to another BSS
+	 * of this radio, while mac80211 still has it on this one.
+	 */
+	bool fw_removed;
 	bool is_mesh_node;
 	bool is_ampdu_allowed;
 	struct mwl_tx_info tx_stats[MWL_MAX_TID];

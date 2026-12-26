@@ -561,6 +561,9 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 	mwl_vif = mwl_dev_get_vif(vif);
 	addr = sta ? sta->addr : vif->addr;
 
+	if (sta && mwl_dev_get_sta(sta)->fw_removed)
+		return 0;
+
 	if (cmd_param == SET_KEY) {
 		switch (key->cipher) {
 		case WLAN_CIPHER_SUITE_WEP40:
@@ -624,6 +627,87 @@ static int mwl_mac80211_set_rts_threshold(struct ieee80211_hw *hw,
 	return mwl_fwcmd_set_rts_threshold(hw, value);
 }
 
+static int mwl_mac80211_sta_teardown(struct ieee80211_hw *hw,
+				     struct ieee80211_vif *vif,
+				     struct ieee80211_sta *sta)
+{
+	struct mwl_priv *priv = hw->priv;
+	int rc;
+	struct mwl_sta *sta_info = mwl_dev_get_sta(sta);
+
+	mwl_hif_tx_del_sta_amsdu_pkts(hw, sta);
+	mwl_fwcmd_del_sta_streams(hw, sta);
+	mwl_hif_tx_del_pkts_via_sta(hw, sta);
+
+	rc = mwl_fwcmd_set_new_stn_del(hw, vif, sta->addr);
+
+	mwl_hif_set_sta_id(hw, sta, sta_info->link_sta_mode, false);
+	/* mac80211 frees the station once this returns, without waiting
+	 * for the RX path that may still have it.
+	 */
+	synchronize_net();
+
+	if (priv->chip_type != MWL8964)
+		utils_free_stnid(priv, sta_info->stnid);
+	if (vif->type == NL80211_IFTYPE_STATION)
+		utils_free_stnid(priv, sta_info->sta_stnid);
+
+	spin_lock_bh(&priv->sta_lock);
+	list_del(&sta_info->list);
+	spin_unlock_bh(&priv->sta_lock);
+
+	return rc;
+}
+
+static void mwl_mac80211_remove_sta_key(struct ieee80211_hw *hw,
+					struct ieee80211_vif *vif,
+					struct ieee80211_sta *sta,
+					struct ieee80211_key_conf *key,
+					void *data)
+{
+	if (!sta || sta != data)
+		return;
+
+	/* The keys of a 4-address station hang off its AP/VLAN interface,
+	 * which the driver doesn't know.
+	 */
+	vif = container_of((void *)mwl_dev_get_sta(sta)->mwl_vif,
+			   struct ieee80211_vif, drv_priv);
+	if (mwl_fwcmd_encryption_remove_key(hw, vif, sta->addr, key))
+		wiphy_warn(hw->wiphy, "failed to remove the key of %pM\n",
+			   sta->addr);
+}
+
+/* The 88W8964 firmware doesn't cope with a station on two BSSes: when it is
+ * removed from the first one, which hostapd does a few seconds after the
+ * station has moved, it stops working on the second one too. So take it out
+ * of the first one before adding it to the second. mac80211 keeps the old
+ * station until hostapd removes it; the firmware isn't told about that.
+ */
+static void mwl_mac80211_sta_evict(struct ieee80211_hw *hw, u8 *addr)
+{
+	struct mwl_priv *priv = hw->priv;
+	struct ieee80211_sta *sta;
+	struct ieee80211_vif *vif;
+	struct mwl_sta *sta_info;
+
+	/* mac80211 can't remove the station while it adds another one. */
+	sta_info = utils_find_sta(priv, addr);
+	if (!sta_info || sta_info->mwl_vif->type != NL80211_IFTYPE_AP)
+		return;
+
+	sta = container_of((void *)sta_info, struct ieee80211_sta, drv_priv);
+	vif = container_of((void *)sta_info->mwl_vif, struct ieee80211_vif,
+			   drv_priv);
+
+	WRITE_ONCE(sta_info->fw_removed, true);
+	/* Wait for the TX path to stop using the station. */
+	synchronize_net();
+	ieee80211_iter_keys(hw, NULL, mwl_mac80211_remove_sta_key, sta);
+	if (mwl_mac80211_sta_teardown(hw, vif, sta))
+		wiphy_warn(hw->wiphy, "failed to delete station %pM\n", addr);
+}
+
 static int mwl_mac80211_sta_add(struct ieee80211_hw *hw,
 				struct ieee80211_vif *vif,
 				struct ieee80211_sta *sta)
@@ -641,6 +725,8 @@ static int mwl_mac80211_sta_add(struct ieee80211_hw *hw,
 	if (vif->type == NL80211_IFTYPE_STATION)
 		sta->aid = 1;
 	mwl_vif = mwl_dev_get_vif(vif);
+	if (priv->chip_type == MWL8964 && vif->type == NL80211_IFTYPE_AP)
+		mwl_mac80211_sta_evict(hw, sta->addr);
 	stnid = utils_assign_stnid(priv, mwl_vif->macid, sta->aid);
 	if (!stnid)
 		return -EPERM;
@@ -716,32 +802,10 @@ static int mwl_mac80211_sta_remove(struct ieee80211_hw *hw,
 				   struct ieee80211_vif *vif,
 				   struct ieee80211_sta *sta)
 {
-	struct mwl_priv *priv = hw->priv;
-	int rc;
-	struct mwl_sta *sta_info = mwl_dev_get_sta(sta);
+	if (mwl_dev_get_sta(sta)->fw_removed)
+		return 0;
 
-	mwl_hif_tx_del_sta_amsdu_pkts(hw, sta);
-	mwl_fwcmd_del_sta_streams(hw, sta);
-	mwl_hif_tx_del_pkts_via_sta(hw, sta);
-
-	rc = mwl_fwcmd_set_new_stn_del(hw, vif, sta->addr);
-
-	mwl_hif_set_sta_id(hw, sta, sta_info->link_sta_mode, false);
-	/* mac80211 frees the station once this returns, without waiting
-	 * for the RX path that may still have it.
-	 */
-	synchronize_net();
-
-	if (priv->chip_type != MWL8964)
-		utils_free_stnid(priv, sta_info->stnid);
-	if (vif->type == NL80211_IFTYPE_STATION)
-		utils_free_stnid(priv, sta_info->sta_stnid);
-
-	spin_lock_bh(&priv->sta_lock);
-	list_del(&sta_info->list);
-	spin_unlock_bh(&priv->sta_lock);
-
-	return rc;
+	return mwl_mac80211_sta_teardown(hw, vif, sta);
 }
 
 static int mwl_mac80211_conf_tx(struct ieee80211_hw *hw,
@@ -838,6 +902,21 @@ static int mwl_mac80211_ampdu_action(struct ieee80211_hw *hw,
 			    mwl_vif->macid, sta->addr, tid, action);
 
 	sta_info = mwl_dev_get_sta(sta);
+
+	/* The station's streams went with its firmware entry. */
+	if (sta_info->fw_removed) {
+		switch (action) {
+		case IEEE80211_AMPDU_TX_STOP_CONT:
+			ieee80211_stop_tx_ba_cb_irqsafe(vif, addr, tid);
+			return 0;
+		case IEEE80211_AMPDU_RX_STOP:
+		case IEEE80211_AMPDU_TX_STOP_FLUSH:
+		case IEEE80211_AMPDU_TX_STOP_FLUSH_CONT:
+			return 0;
+		default:
+			return -EINVAL;
+		}
+	}
 
 	spin_lock_bh(&priv->stream_lock);
 
