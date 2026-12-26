@@ -2004,7 +2004,8 @@ int mwl_fwcmd_set_linkadapt_cs_mode(struct ieee80211_hw *hw, u16 cs_mode)
 
 int mwl_fwcmd_dump_otp_data(struct ieee80211_hw *hw)
 {
-	int otp_data_len;
+	u16 resp_len;
+	size_t otp_data_len;
 	struct mwl_priv *priv = hw->priv;
 	struct hostcmd_cmd_dump_otp_data *pcmd;
 
@@ -2021,10 +2022,16 @@ int mwl_fwcmd_dump_otp_data(struct ieee80211_hw *hw)
 		return -EIO;
 	}
 
-	otp_data_len = pcmd->cmd_hdr.len - cpu_to_le16(sizeof(*pcmd));
+	resp_len = le16_to_cpu(pcmd->cmd_hdr.len);
+	if (resp_len < sizeof(*pcmd)) {
+		mutex_unlock(&priv->fwcmd_mutex);
+		wiphy_err(hw->wiphy, "OTP response too short: %u\n", resp_len);
+		return -EIO;
+	}
+	otp_data_len = resp_len - sizeof(*pcmd);
 
 	if (otp_data_len <= SYSADPT_OTP_BUF_SIZE) {
-		wiphy_info(hw->wiphy, "OTP data len = %d\n", otp_data_len);
+		wiphy_info(hw->wiphy, "OTP data len = %zu\n", otp_data_len);
 		priv->otp_data.len = otp_data_len;
 		memcpy(priv->otp_data.buf, pcmd->pload, otp_data_len);
 	} else {
