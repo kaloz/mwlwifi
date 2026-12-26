@@ -288,7 +288,7 @@ int mwl_fwcmd_get_txpwrlmt_cfg_data(struct ieee80211_hw *hw);
 
 int mwl_fwcmd_mcast_cts(struct ieee80211_hw *hw, u8 enable);
 
-void mwl_fwcmd_get_survey(struct ieee80211_hw *hw, int idx);
+void mwl_fwcmd_update_survey(struct ieee80211_hw *hw);
 
 int mwl_fwcmd_set_wds_mode(struct ieee80211_hw *hw, u32 wds_mode);
 int mwl_fwcmd_set_no_ack(struct ieee80211_hw *hw, u32 noack);

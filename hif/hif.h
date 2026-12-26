@@ -28,7 +28,7 @@
 #define MWL_ACCESS_ADDR       7
 
 struct mwl_survey_info {
-	struct ieee80211_channel channel;
+	struct ieee80211_channel *channel;
 	u32 filled;
 	u64 time_period;
 	u64 time_busy;
