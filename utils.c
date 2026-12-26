@@ -282,21 +282,20 @@ struct mwl_sta *utils_find_sta(struct mwl_priv *priv, u8 *addr)
 	return NULL;
 }
 
+/* The caller holds sta_lock, for as long as it uses the station. */
 struct mwl_sta *utils_find_sta_by_aid(struct mwl_priv *priv, u16 aid)
 {
 	struct mwl_sta *sta_info;
 	struct ieee80211_sta *sta;
 
-	spin_lock_bh(&priv->sta_lock);
+	lockdep_assert_held(&priv->sta_lock);
+
 	list_for_each_entry(sta_info, &priv->sta_list, list) {
 		sta = container_of((void *)sta_info, struct ieee80211_sta,
 				   drv_priv);
-		if (sta->aid == aid) {
-			spin_unlock_bh(&priv->sta_lock);
+		if (sta->aid == aid)
 			return sta_info;
-		}
 	}
-	spin_unlock_bh(&priv->sta_lock);
 
 	return NULL;
 }
