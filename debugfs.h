@@ -18,7 +18,12 @@
 #ifndef _MWL_DEBUGFS_H_
 #define _MWL_DEBUGFS_H_
 
-void mwl_debugfs_init(struct ieee80211_hw *hw);
-void mwl_debugfs_remove(struct ieee80211_hw *hw);
+#ifdef CONFIG_DEBUG_FS
+void mwl_debugfs_init(struct mwl_priv *priv);
+void mwl_debugfs_remove(struct mwl_priv *priv);
+#else
+static inline void mwl_debugfs_init(struct mwl_priv *priv) {}
+static inline void mwl_debugfs_remove(struct mwl_priv *priv) {}
+#endif
 
 #endif /* _MWL_DEBUGFS_H_ */

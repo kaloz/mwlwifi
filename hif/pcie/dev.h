@@ -18,18 +18,21 @@
 #ifndef _DEV_H_
 #define _DEV_H_
 
-#include <linux/version.h>
+#include <linux/hrtimer.h>
 #include <linux/interrupt.h>
 #include <linux/pci.h>
 #include <linux/firmware.h>
 #include <linux/delay.h>
+#include <linux/bitfield.h>
 #include <linux/bitops.h>
 #include <net/mac80211.h>
+#include <net/page_pool/helpers.h>
 
 #define PCIE_DRV_NAME    KBUILD_MODNAME
-#define PCIE_DRV_VERSION "10.4.11.0"
+#define PCIE_DRV_VERSION "10.5.0.0"
 
 #define PCIE_MIN_BYTES_HEADROOM   64
+#define PCIE_RX_HEADROOM          (NET_SKB_PAD + PCIE_MIN_BYTES_HEADROOM)
 #define PCIE_MIN_TX_HEADROOM_KF2  96
 #define PCIE_NUM_OF_DESC_DATA     SYSADPT_TOTAL_TX_QUEUES
 #define PCIE_AMPDU_QUEUES         4
@@ -153,6 +156,33 @@ struct pcie_tx_hndl {
 	struct sk_buff *psk_buff;
 	struct pcie_tx_desc *pdesc;
 	struct pcie_tx_hndl *pnext;
+	u16 txs_cookie;              /* 0: no status requested, else cookie + 1 */
+	u32 air_us;                  /* 88W8864: its part of pcie_tx_ring.us */
+};
+
+/* 88W8864: what a ring holds, under tx_desc_lock */
+struct pcie_tx_ring {
+	u32 us;                      /* how long it takes on the air, about */
+	u64 since;                   /* us: when a frame last came back */
+};
+
+/* per-frame TX status from the open-source 88W8864 firmware (open_fw): the
+ * frame's descriptor carries a request (reserved = 1 | cookie << 8); a later
+ * returned descriptor carries the report in its status word at offset 48:
+ * bit 31 valid, bit 0 acknowledged, bits 8-15 retries, bits 16-23 the cookie
+ * of the reported frame (the bytes before offset 48 do not reach the host).
+ */
+#define PCIE_TXS_SLOTS          256
+#define PCIE_TXS_DESC_OFF       48   /* status word in the tx descriptor */
+#define PCIE_TXS_VALID          0x80000000
+#define PCIE_TXS_ACK            0x00000001
+
+struct pcie_txs_slot {
+	struct sk_buff *skb;         /* parked until its report */
+	unsigned long since;
+	u32 status;                  /* report seen before the frame was parked */
+	bool inflight;
+	bool have_status;
 };
 
 /* Receive rate information constants */
@@ -169,15 +199,15 @@ struct pcie_tx_hndl {
 #define RX_RATE_INFO_LONG_INTERVAL    0
 #define RX_RATE_INFO_SHORT_INTERVAL   1
 
-#define MWL_RX_RATE_FORMAT_MASK       0x0007
-#define MWL_RX_RATE_NSS_MASK          0x0018
-#define MWL_RX_RATE_NSS_SHIFT         3
-#define MWL_RX_RATE_BW_MASK           0x0060
-#define MWL_RX_RATE_BW_SHIFT          5
-#define MWL_RX_RATE_GI_MASK           0x0080
-#define MWL_RX_RATE_GI_SHIFT          7
-#define MWL_RX_RATE_RT_MASK           0xFF00
-#define MWL_RX_RATE_RT_SHIFT          8
+#define MWL_RX_RATE_FORMAT_MASK       GENMASK(2, 0)
+#define MWL_RX_RATE_NSS_MASK          GENMASK(4, 3)
+#define MWL_RX_RATE_BW_MASK           GENMASK(6, 5)
+#define MWL_RX_RATE_GI_MASK           BIT(7)
+#define MWL_RX_RATE_RT_MASK           GENMASK(15, 8)
+
+/* pcie_rx_desc.fw_flags */
+#define MWL_RXD_FW_DECRYPTED          0x01 /* decrypted, IV / MIC stripped */
+#define MWL_RXD_FW_CCMP_HDR           0x02 /* raw CCMP header in reserved1 */
 
 struct pcie_rx_desc {
 	__le16 pkt_len;              /* total length of received data      */
@@ -189,16 +219,18 @@ struct pcie_rx_desc {
 	__le32 hw_rssi_info;
 	__le32 hw_noise_floor_info;
 	u8 noise_floor;
-	u8 reserved[3];
+	u8 reserved0;                /* open fw: 0xA0 on a duplicate   */
+	u8 fw_flags;                 /* open fw 7.2.240.8+: MWL_RXD_*  */
+	u8 reserved2;
 	u8 rssi;                     /* received signal strengt indication */
 	u8 status;                   /* status field containing USED bit   */
 	u8 channel;                  /* channel this pkt was received on   */
 	u8 rx_control;               /* the control element of the desc    */
-	__le32 reserved1[3];
+	__le32 reserved1[3];         /* open fw 7.2.240.12+: CCMP header  */
 } __packed;
 
 struct pcie_rx_hndl {
-	struct sk_buff *psk_buff;    /* associated sk_buff for Linux       */
+	struct page *page;           /* page_pool page holding the buffer  */
 	struct pcie_rx_desc *pdesc;
 	struct pcie_rx_hndl *pnext;
 };
@@ -224,7 +256,7 @@ struct pcie_dma_data {
 	__le16 fwlen;
 	struct ieee80211_hdr wh;
 	char data[];
-} __packed;
+} __packed __aligned(2);
 
 /* New Data Path */
 #define MACREG_REG_SCRATCH3                0x00000C44
@@ -241,7 +273,7 @@ struct pcie_dma_data {
 
 /* Buff removed from Tx Send Ring */
 #define MACREG_A2HRIC_TX_DESC_TAIL_RDY     (1<<9)
-/* Buff added to Tx Done Ring */
+/* Buff added to Tx Done Ring; only the open firmware raises it */
 #define MACREG_A2HRIC_TX_DONE_HEAD_RDY     (1<<10)
 /* Records added to Accounting Ring */
 #define MACREG_A2HRIC_ACNT_HEAD_RDY        (1<<12)
@@ -253,6 +285,7 @@ struct pcie_dma_data {
 #define MACREG_A2HRIC_NEWDP_CHANNEL_SWITCH (1<<20)
 
 #define ISR_SRC_BITS_NDP     ((MACREG_A2HRIC_ACNT_HEAD_RDY) | \
+			      (MACREG_A2HRIC_TX_DONE_HEAD_RDY) | \
 			      (MACREG_A2HRIC_RX_DONE_HEAD_RDY) | \
 			      (MACREG_A2HRIC_NEWDP_DFS)     | \
 			      (MACREG_A2HRIC_NEWDP_CHANNEL_SWITCH))
@@ -260,6 +293,7 @@ struct pcie_dma_data {
 #define MACREG_A2HRIC_BIT_MASK_NDP ISR_SRC_BITS_NDP
 
 #define MIN_BYTES_RX_HEADROOM  (64 + 2)
+#define RX_HEADROOM_NDP        (NET_SKB_PAD + MIN_BYTES_RX_HEADROOM)
 #define AMPDU_QUEUES_NDP       (SYSADPT_MAX_STA_SC4 * \
 				SYSADPT_MAX_TID)
 #define MAX_NUM_TX_DESC        1024
@@ -269,9 +303,37 @@ struct pcie_dma_data {
 #define MAX_RX_RING_SEND_SIZE  MAX_NUM_RX_DESC
 #define MAX_RX_RING_DONE_SIZE  MAX_NUM_RX_DESC
 #define DEFAULT_ACNT_RING_SIZE 0x10000
-#define MAX_AGGR_SIZE          1900
-#define TX_QUEUE_LIMIT         MAX_NUM_TX_DESC
-#define TX_WAKE_Q_THRESHOLD    (MAX_NUM_TX_DESC - 256)
+/* The RX descriptors don't tell the firmware the buffer size, so this has
+ * to cover the largest frame it writes. The vendor driver uses 2700 but
+ * __alloc_skb() rounds that up to 4096 minus overhead and headroom. This
+ * driver allocates whole pages from a page_pool so we set this to the
+ * maximum that fits in one page (also allowing for overhead and headroom).
+ */
+#define MAX_AGGR_SIZE          SKB_MAX_ORDER(RX_HEADROOM_NDP, 0)
+/* The firmware keeps its own queue per station and TID, behind the send
+ * ring, so what it holds adds to the latency under load. Keep it to what
+ * full throughput needs, so that the backlog stays in mac80211's TXQs
+ * (fq_codel): two A-MPDUs, one on the air and the next one ready, whether
+ * they are for one station or for several.
+ *
+ * The open firmware ends an A-MPDU at about 100 full frames. The stock one
+ * goes up to 448, waits for the frames it lacks, and nothing is ready once
+ * they are sent. Measured on a WRT3200ACM, 4 TCP streams to a VHT80 station
+ * with 3 spatial streams:
+ * - open: 830 Mbit/s and a ping of 8 ms with 256 frames in flight; up to
+ *   4095, no more throughput and a ping of 11 to 17 ms;
+ * - stock: 520 Mbit/s and 9 ms with 256, 675 and 13 ms with 512, 770 to
+ *   810 and 15 ms from 1024 on.
+ * Both this and the poll interval are tunable in debugfs.
+ */
+#define TX_INFLIGHT_MAX        256
+#define TX_INFLIGHT_MAX_STOCK  512
+#define TX_POLL_US             1000 /* TX done ring poll while busy */
+
+/* 88W8864: the frames in each ring take that long on the air, without the waits
+ * between them.  That is two aggregates, one being sent and one ready.
+ */
+#define TX_RING_TARGET_US      10000
 
 /* RateCode usage notes:
  * * General
@@ -293,8 +355,7 @@ struct pcie_dma_data {
  *     * BW is used to request legacy duplicate modes;
  */
 #define RATECODE_DEFAULT        0xFFFF  /* Don't override the Rate            */
-#define RATECODE_TYPE_MASK      0xC000  /* Mask  to extract Type              */
-#define RATECODE_TYPE_SHIFT     14      /* Shift to extract Type              */
+#define RATECODE_TYPE_MASK      GENMASK(15, 14) /* Mask  to extract Type */
 #define RATECODE_TYPE_VHT       0x8000  /* Use VHT rates                      */
 #define RATECODE_TYPE_HT        0x4000  /* Use HT rates                       */
 #define RATECODE_TYPE_LEGACY    0x0000  /* Use Legacy (a/b/g) rates           */
@@ -302,12 +363,9 @@ struct pcie_dma_data {
 #define RATECODE_RSVD           0x1000  /* Unused                             */
 #define RATECODE_STBC           0x0800  /* Use Space Time Block Codes         */
 #define RATECODE_BFMR           0x0400  /* Use Beamforming                    */
-#define RATECODE_SS_MASK        0x0300  /* Mask  to extract nSS-1             */
-#define RATECODE_SS_SHIFT       8       /* Shift to extract nSS-1             */
-#define RATECODE_MCS_MASK       0x00F0  /* Mask  to extract MCS rate          */
-#define RATECODE_MCS_SHIFT      4       /* Shift to extract MCS rate          */
-#define RATECODE_BW_MASK        0x000C  /* Mask  to extract Channel BW        */
-#define RATECODE_BW_SHIFT       2       /* Shift to extract Channel BW        */
+#define RATECODE_SS_MASK        GENMASK(9, 8)   /* Mask  to extract nSS-1 */
+#define RATECODE_MCS_MASK       GENMASK(7, 4)   /* Mask  to extract MCS rate */
+#define RATECODE_BW_MASK        GENMASK(3, 2)   /* Mask  to extract Channel BW */
 #define RATECODE_BW_160MHZ      0x000C  /* Send 160M wide packet (or 80+80)   */
 #define RATECODE_BW_80MHZ       0x0008  /* Send  80M wide packet              */
 #define RATECODE_BW_40MHZ       0x0004  /* Send  40M wide packet              */
@@ -315,12 +373,9 @@ struct pcie_dma_data {
 #define RATECODE_LDPC           0x0002  /* Use Low Density Parity Codes       */
 #define RATECODE_SGI            0x0001  /* Use Short Guard Interval           */
 
-#define TXRING_CTRL_LEN_SHIFT   0      /* PCIe Payload size                   */
-#define TXRING_CTRL_LEN_MASK    0x3FFF /* PCIe Payload size                   */
-#define TXRING_CTRL_QID_SHIFT   14     /* Queue ID (STA*UP, Mcast, MC2UC, etc)*/
-#define TXRING_CTRL_QID_MASK    0xFFF  /* Queue ID (STA*UP, Mcast, MC2UC, etc)*/
-#define TXRING_CTRL_TAG_SHIFT   26     /* Tags for special Processing         */
-#define TXRING_CTRL_TAG_MASK    0x3F   /* Tags for special Processing         */
+#define TXRING_CTRL_LEN_MASK    GENMASK(13, 0)  /* PCIe Payload size */
+#define TXRING_CTRL_QID_MASK    GENMASK(25, 14) /* Queue ID (STA*UP, Mcast, MC2UC, etc) */
+#define TXRING_CTRL_TAG_MASK    GENMASK(31, 26) /* Tags for special Processing */
 #define TXRING_CTRL_TAG_MGMT    0x01   /* Has Host generated dot11 Header     */
 #define TXRING_CTRL_TAG_EAP     0x02   /* Tag for EAPOL frames                */
 #define TXRING_CTRL_TAG_TCP_ACK 0x4
@@ -356,17 +411,21 @@ struct tx_ring_done {
 	__le32 user;
 } __packed;
 
-#define RXRING_CTRL_CASE_SHIFT  0     /* What is in the buffer(RXRING_CASE_*) */
-#define RXRING_CTRL_CASE_MASK   0x1F  /* What is in the buffer(RXRING_CASE_*) */
-#define RXRING_CTRL_STA_SHIFT   5     /* STA information (or Mcast group)     */
-#define RXRING_CTRL_STA_MASK    0x1FF /* STA information (or Mcast group)     */
+/* The user word of a TX descriptor comes back in the TX done ring. The open
+ * firmware adds the fate of the frame when TXDONE_USER_WANTED is set.
+ */
+#define TXDONE_USER_INDEX	GENMASK(11, 0)	/* < MAX_TX_RING_SEND_SIZE */
+#define TXDONE_USER_TRIES	GENMASK(23, 16)	/* the ones that failed */
+#define TXDONE_USER_ACKED	BIT(30)
+#define TXDONE_USER_WANTED	BIT(31)
+
+#define RXRING_CTRL_CASE_MASK   GENMASK(4, 0)   /* What is in the buffer(RXRING_CASE_*) */
+#define RXRING_CTRL_STA_MASK    GENMASK(13, 5)  /* STA information (or Mcast group) */
 #define RXRING_CTRL_STA_UNKNOWN 0x1FF /* STA Idx for packets from Unknown STA */
 #define RXRING_CTRL_STA_FROMDS  0x1FE /* STA Idx for packets from DS          */
-#define RXRING_CTRL_TID_SHIFT   14    /* TID/UP for QoS Data frames           */
-#define RXRING_CTRL_TID_MASK    0xF   /* TID/UP for QoS Data frames           */
-#define RXRING_CTRL_KEY_SHIFT   18    /* Key Type used (KEY_TYPE_*)           */
-#define RXRING_CTRL_KEY_MASK    0xF   /* Key Type used (KEY_TYPE_*)           */
-#define RXRING_CTRL_TRUNC       (1UL<<31) /* Packet Truncated                 */
+#define RXRING_CTRL_TID_MASK    GENMASK(17, 14) /* TID/UP for QoS Data frames */
+#define RXRING_CTRL_KEY_MASK    GENMASK(21, 18) /* Key Type used (KEY_TYPE_*) */
+#define RXRING_CTRL_TRUNC       BIT(31)         /* Packet Truncated                 */
 
 /* Rx Buffer Formats
  *    Each Case listed above will indicate the format used, and each format will
@@ -427,24 +486,28 @@ enum { /* Type of Key */
 	KEY_TYPE_GCMP256,   /* GCMP with 256 bit Key + 16 byte MIC    */
 };
 
-#define RXINFO_RSSI_X_SHIFT     24
-#define RXINFO_RSSI_X_MASK      0xFF
-#define RXINFO_HT_SIG1_SHIFT    0
-#define RXINFO_HT_SIG1_MASK     0xFFFFFF
-#define RXINFO_HT_SIG2_SHIFT    0
-#define RXINFO_HT_SIG2_MASK     0x3FFFF
-#define RXINFO_RATE_SHIFT       24
-#define RXINFO_RATE_MASK        0xFF
-#define RXINFO_NF_A_SHIFT       12
-#define RXINFO_NF_A_MASK        0xFFF
-#define RXINFO_NF_B_SHIFT       0
-#define RXINFO_NF_B_MASK        0xFFF
-#define RXINFO_NF_C_SHIFT       12
-#define RXINFO_NF_C_MASK        0xFFF
-#define RXINFO_NF_D_SHIFT       0
-#define RXINFO_NF_D_MASK        0xFFF
-#define RXINFO_PARAM_SHIFT      0
-#define RXINFO_PARAM_MASK       0xFFFFFF
+#define RXINFO_RSSI_X           GENMASK(31, 24)
+#define RXINFO_HT_SIG1          GENMASK(23, 0)
+#define RXINFO_HT_SIG2          GENMASK(17, 0)
+#define RXINFO_RATE             GENMASK(31, 24)
+#define RXINFO_NF_A             GENMASK(23, 12)
+#define RXINFO_NF_B             GENMASK(11, 0)
+#define RXINFO_NF_C             GENMASK(23, 12)
+#define RXINFO_NF_D             GENMASK(11, 0)
+#define RXINFO_PARAM            GENMASK(23, 0)
+
+/* Fields of rx_info.param */
+#define RXINFO_PARAM_FORMAT     GENMASK(5, 3)
+
+/* Fields of the HT-SIG/VHT-SIG-A words in rx_info */
+#define HT_SIG1_MCS             GENMASK(5, 0)
+#define HT_SIG1_CBW             BIT(7)
+#define HT_SIG2_SGI             BIT(7)
+#define VHT_SIG1_BW             GENMASK(1, 0)
+#define VHT_SIG1_STBC           BIT(3)
+#define VHT_SIG1_NSS            GENMASK(12, 10)
+#define VHT_SIG2_SGI            BIT(0)
+#define VHT_SIG2_MCS            GENMASK(7, 4)
 
 struct rx_info { /* HW Rx buffer */
 	__le32 reserved0[2];
@@ -485,8 +548,13 @@ struct pcie_desc_data_ndp {
 	/* keept the skb owned by fw */
 	dma_addr_t pphys_tx_buflist[MAX_TX_RING_SEND_SIZE];
 	struct sk_buff *tx_vbuflist[MAX_TX_RING_SEND_SIZE];
+	u16 tx_buflen[MAX_TX_RING_SEND_SIZE]; /* mapped length of the skb */
+	/* mac80211 already has the status of the skb */
+	DECLARE_BITMAP(tx_status_sent, MAX_TX_RING_SEND_SIZE);
+	/* the skb was already there at the last pcie_tx_release_tcp_ndp() */
+	DECLARE_BITMAP(tx_held, MAX_TX_RING_SEND_SIZE);
 	u32 tx_vbuflist_idx;              /* idx to empty slot in tx_vbuflist*/
-	struct sk_buff *rx_vbuflist[MAX_NUM_RX_DESC];
+	struct page *rx_vbuflist[MAX_NUM_RX_DESC];
 	struct tx_ring_done *ptx_ring_done;
 	dma_addr_t pphys_tx_ring_done; /* ptr to first TX done desc (phys.)  */
 	struct rx_ring_done *prx_ring_done;
@@ -570,55 +638,65 @@ struct pcie_data_buf {
 struct pcie_pfu_dma_data {
 	struct pcie_tx_desc tx_desc;
 	struct pcie_dma_data dma_data;
-} __packed;
+} __packed __aligned(2);
 
 struct pcie_priv {
-	struct mwl_priv *mwl_priv;
 	struct pci_dev *pdev;
 	void __iomem *iobase0; /* MEM Base Address Register 0  */
 	void __iomem *iobase1; /* MEM Base Address Register 1  */
-	u32 next_bar_num;
 
 	struct sk_buff_head txq[PCIE_NUM_OF_DESC_DATA];
 
-	spinlock_t int_mask_lock ____cacheline_aligned_in_smp;
-	struct tasklet_struct tx_task;
-	struct tasklet_struct tx_done_task;
+	/* on system_bh_wq */
+	struct work_struct tx_work ____cacheline_aligned_in_smp;
+	struct work_struct tx_done_work; /* on system_bh_wq */
 	/* NAPI */
 	struct net_device *napi_dev;
 	struct napi_struct napi;
-	struct tasklet_struct rx_task;
+	struct page_pool *rx_page_pool;
 	unsigned int tx_head_room;
-	int txq_limit;
-	int txq_wake_threshold;
-	bool is_tx_schedule;
+	u32 txq_limit;
+	u32 txq_wake_threshold;
+	u32 tx_inflight_max;   /* 88W8964: frames handed to the firmware */
+	u32 tx_target_us;      /* 88W8864: how long those in a ring may last */
+	/* 88W8964: mac80211 may have frames the firmware had no room for */
+	bool tx_txq_waiting;
 	bool is_tx_done_schedule;
 	int recv_limit;
-	bool is_rx_schedule;
 
 	/* various descriptor data */
 	/* for tx descriptor data  */
 	spinlock_t tx_desc_lock ____cacheline_aligned_in_smp;
+	struct pcie_txs_slot txs[PCIE_TXS_SLOTS];
+	u8 txs_next;
 	struct pcie_desc_data desc_data[PCIE_NUM_OF_DESC_DATA];
 	/* number of descriptors owned by fw at any one time */
 	int fw_desc_cnt[PCIE_NUM_OF_DESC_DATA];
+	struct pcie_tx_ring tx_ring[PCIE_NUM_OF_DESC_DATA]; /* 88W8864 */
+	bool tx_waits; /* 88W8864: a ring got no more for now */
+	bool tx_doorbell; /* the TX work gave the firmware frames */
 
 	/* new data path */
 	struct pcie_desc_data_ndp desc_data_ndp;
 	int tx_done_cnt;
+	int tx_done_timer_cnt;
+	/* 88W8964: the firmware reports the fate of each frame, with an
+	 * interrupt (mwl_sc4_txs()).
+	 */
+	bool txs_fw;
+	/* The stock one raises no interrupt for TX completions, so the TX
+	 * done ring is polled while frames are in flight.
+	 */
+	struct hrtimer tx_poll_timer;
+	u32 tx_poll_us;
 	/* Read by the 88W8964 RX path under RCU. */
 	struct ieee80211_sta __rcu *sta_link[SYSADPT_MAX_STA_SC4 + 1];
-	struct sk_buff_head rx_skb_trace;
 	struct ndp_rx_counter rx_cnts;
-	u32 rx_skb_unlink_err;
-	u32 signature_err;
 	u32 recheck_rxringdone;
 	u32 acnt_busy;
 	u32 acnt_wrap;
 	u32 acnt_drop;
 
-	/* KF2 - 88W8997 */
-	struct firmware *cal_data;
 	/* Write pointer for TXBD ring */
 	u32 txbd_wrptr;
 	/* Shadow copy of TXBD read pointer */
@@ -633,6 +711,12 @@ struct pcie_priv {
 	struct pcie_data_buf *txbd_ring[PCIE_MAX_TXRX_BD];
 	struct sk_buff *tx_buf_list[PCIE_MAX_TXRX_BD];
 };
+
+/* PCIe private data sits in mwl_priv's tail-allocated hif_data area. */
+static inline struct mwl_priv *pcie_mwl_priv(struct pcie_priv *pcie_priv)
+{
+	return container_of((void *)pcie_priv, struct mwl_priv, hif_data);
+}
 
 enum { /* Definition of accounting record codes */
 	ACNT_CODE_BUSY = 0,   /* Marked busy until filled in                  */
@@ -650,11 +734,10 @@ enum { /* Definition of accounting record codes */
 	ACNT_CODE_BF_MIMO_CTRL,/* BF Mimo Ctrl Field Log (acnt_bf_mimo_ctrl_s)*/
 };
 
-struct acnt_s { /* Baseline Accounting Record format */
+struct acnt_s { /* Common header of every Accounting Record */
 	__le16 code;          /* Unique code for each type                    */
 	u8 len;               /* Length in DWORDS, including header           */
 	u8 pad;               /* Alignment for generic, but specific can reuse*/
-	__le32 tsf;           /* Timestamp for Entry (when len>1)             */
 } __packed;
 
 struct acnt_tx_s { /* Accounting Record For Tx (at Enqueue time) */
@@ -677,7 +760,7 @@ struct acnt_tx_s { /* Accounting Record For Tx (at Enqueue time) */
 	struct tx_info tx_info;/* Transmit parameters used for 1st MPDU/AMPDU */
 	struct pcie_dma_data hdr;/* Dot11 header used for 1st MPDU in AMPDU   */
 	u8 payload[];        /* Variable Payload by use case                 */
-} __packed;
+} __packed __aligned(2);
 
 struct acnt_rx_s { /* Accounting Record for Rx PPDU */
 	__le16 code;          /* Unique code for each type                    */
@@ -725,7 +808,7 @@ struct acnt_bf_mimo_ctrl_s {/* Accounting Record w/ BF MIMO Control Field Data*/
 	__le64 comp_bf_rep;   /* First 8 bytes of Compressed BF Report        */
 } __packed;
 
-static inline void pcie_tx_add_dma_header(struct mwl_priv *priv,
+static inline int pcie_tx_add_dma_header(struct mwl_priv *priv,
 					 struct sk_buff *skb,
 					 int head_pad,
 					 int tail_pad)
@@ -746,7 +829,7 @@ static inline void pcie_tx_add_dma_header(struct mwl_priv *priv,
 	 * header (without QoS field), followed (optionally) by any
 	 * WEP/ExtIV header (but only filled in for CCMP).
 	 */
-	wh = (struct ieee80211_hdr *)skb->data;
+	wh = (void *)skb->data;
 
 	hdrlen = ieee80211_hdrlen(wh->frame_control);
 
@@ -757,7 +840,10 @@ static inline void pcie_tx_add_dma_header(struct mwl_priv *priv,
 		if (skb_headroom(skb) < needed_room) {
 			wiphy_debug(priv->hw->wiphy, "headroom is short: %d %d",
 				    skb_headroom(skb), needed_room);
-			skb_cow(skb, needed_room);
+			if (skb_cow(skb, needed_room))
+				return -ENOMEM;
+			/* skb_cow() may have moved the data. */
+			wh = (void *)skb->data;
 		}
 		skb_push(skb, needed_room);
 	}
@@ -766,15 +852,15 @@ static inline void pcie_tx_add_dma_header(struct mwl_priv *priv,
 		hdrlen -= IEEE80211_QOS_CTL_LEN;
 
 	if (priv->chip_type == MWL8997)
-		dma_data = &((struct pcie_pfu_dma_data *)skb->data)->dma_data;
+		dma_data = (void *)(skb->data + offsetof(struct pcie_pfu_dma_data, dma_data));
 	else
-		dma_data = (struct pcie_dma_data *)skb->data;
+		dma_data = (void *)skb->data;
 
 	if (wh != &dma_data->wh)
 		memmove(&dma_data->wh, wh, hdrlen);
 
 	if (hdrlen != sizeof(dma_data->wh))
-		memset(((void *)&dma_data->wh) + hdrlen, 0,
+		memset((u8 *)&dma_data->wh + hdrlen, 0,
 		       sizeof(dma_data->wh) - hdrlen);
 
 	/* Firmware length is the length of the fully formed "802.11
@@ -783,13 +869,14 @@ static inline void pcie_tx_add_dma_header(struct mwl_priv *priv,
 	 */
 	dma_data->fwlen =
 		cpu_to_le16(skb->len - dma_hdrlen + tail_pad);
+
+	return 0;
 }
 
-static inline void pcie_tx_encapsulate_frame(struct mwl_priv *priv,
+static inline int pcie_tx_encapsulate_frame(struct mwl_priv *priv,
 					     struct sk_buff *skb,
 					     struct ieee80211_key_conf *k_conf)
 {
-	struct ieee80211_hdr *wh = (struct ieee80211_hdr *)skb->data;
 	int head_pad = 0;
 	int data_pad = 0;
 
@@ -800,15 +887,11 @@ static inline void pcie_tx_encapsulate_frame(struct mwl_priv *priv,
 	 * - WEP: 4 trailer bytes (ICV)
 	 * - TKIP: 12 trailer bytes (8 MIC + 4 ICV)
 	 * - CCMP: 8 trailer bytes (MIC)
+	 * - CCMP-256, GCMP, GCMP-256: 16 trailer bytes (MIC)
 	 */
 
 	if (k_conf) {
-		/* With IEEE80211_KEY_FLAG_GENERATE_IV_MGMT, mac80211 has
-		 * already inserted the CCMP or GCMP header.
-		 */
-		if (!(ieee80211_is_mgmt(wh->frame_control) &&
-		      (k_conf->flags & IEEE80211_KEY_FLAG_GENERATE_IV_MGMT)))
-			head_pad = k_conf->iv_len;
+		head_pad = k_conf->iv_len;
 
 		switch (k_conf->cipher) {
 		case WLAN_CIPHER_SUITE_WEP40:
@@ -831,7 +914,7 @@ static inline void pcie_tx_encapsulate_frame(struct mwl_priv *priv,
 		}
 	}
 
-	pcie_tx_add_dma_header(priv, skb, head_pad, data_pad);
+	return pcie_tx_add_dma_header(priv, skb, head_pad, data_pad);
 }
 
 static inline void pcie_tx_prepare_info(struct mwl_priv *priv, u32 rate,
@@ -849,14 +932,10 @@ static inline void pcie_tx_prepare_info(struct mwl_priv *priv, u32 rate,
 
 	if (rate) {
 		/* Prepare rate information */
-		format = rate & MWL_TX_RATE_FORMAT_MASK;
-		bandwidth =
-			(rate & MWL_TX_RATE_BANDWIDTH_MASK) >>
-			MWL_TX_RATE_BANDWIDTH_SHIFT;
-		short_gi = (rate & MWL_TX_RATE_SHORTGI_MASK) >>
-			MWL_TX_RATE_SHORTGI_SHIFT;
-		rate_id = (rate & MWL_TX_RATE_RATEIDMCS_MASK) >>
-			MWL_TX_RATE_RATEIDMCS_SHIFT;
+		format = FIELD_GET(MWL_TX_RATE_FORMAT_MASK, rate);
+		bandwidth = FIELD_GET(MWL_TX_RATE_BANDWIDTH_MASK, rate);
+		short_gi = FIELD_GET(MWL_TX_RATE_SHORTGI_MASK, rate);
+		rate_id = FIELD_GET(MWL_TX_RATE_RATEIDMCS_MASK, rate);
 
 		info->status.rates[0].idx = rate_id;
 		if (format == TX_RATE_FORMAT_LEGACY) {
@@ -1006,7 +1085,7 @@ static inline bool pcie_rx_remove_dma_header(struct sk_buff *skb, __le16 qos)
 	__le16 fc;
 	int hdrlen;
 
-	dma_data = (struct pcie_dma_data *)skb->data;
+	dma_data = (void *)skb->data;
 	fc = dma_data->wh.frame_control;
 	/* The DMA header has no room for an HT Control field. */
 	if (unlikely(ieee80211_has_order(fc) &&
@@ -1032,22 +1111,68 @@ static inline bool pcie_rx_remove_dma_header(struct sk_buff *skb, __le16 qos)
 	return true;
 }
 
-static inline void pcie_mask_int(struct pcie_priv *pcie_priv,
-				 u32 mask_bit, bool set)
+/* RX buffers are page_pool pages, each holding one frame: headroom, then
+ * the buffer the firmware DMAs into, then room for skb_shared_info so the
+ * page can become an skb head without copying.
+ */
+static inline struct page_pool *pcie_rx_create_page_pool(struct pcie_priv *pcie_priv,
+							 unsigned int pool_size,
+							 unsigned int headroom,
+							 unsigned int buf_size)
 {
-	unsigned long flags;
-	void __iomem *int_status_mask;
-	u32 status;
+	struct page_pool_params pp_params = {
+		.flags = PP_FLAG_DMA_MAP | PP_FLAG_DMA_SYNC_DEV,
+		.order = get_order(SKB_HEAD_ALIGN(headroom + buf_size)),
+		.pool_size = pool_size,
+		.nid = dev_to_node(&pcie_priv->pdev->dev),
+		.dev = &pcie_priv->pdev->dev,
+		.napi = &pcie_priv->napi,
+		.dma_dir = DMA_FROM_DEVICE,
+		.offset = headroom,
+		.max_len = buf_size,
+	};
 
-	spin_lock_irqsave(&pcie_priv->int_mask_lock, flags);
-	int_status_mask = pcie_priv->iobase1 +
-		MACREG_REG_A2H_INTERRUPT_STATUS_MASK;
-	status = readl(int_status_mask);
-	if (set)
-		writel((status | mask_bit), int_status_mask);
-	else
-		writel((status & ~mask_bit), int_status_mask);
-	spin_unlock_irqrestore(&pcie_priv->int_mask_lock, flags);
+	return page_pool_create(&pp_params);
+}
+
+static inline dma_addr_t pcie_rx_page_dma(struct page_pool *pool,
+					  struct page *page)
+{
+	return page_pool_get_dma_addr(page) + pool->p.offset;
+}
+
+/* Turn a received page into an skb whose data starts at the DMA buffer. */
+static inline struct sk_buff *pcie_rx_build_skb(struct page_pool *pool,
+						struct page *page)
+{
+	struct sk_buff *skb;
+
+	skb = napi_build_skb(page_address(page), PAGE_SIZE << pool->p.order);
+	if (!skb)
+		return NULL;
+
+	skb_mark_for_recycle(skb);
+	skb_reserve(skb, pool->p.offset);
+
+	return skb;
+}
+
+/* The TX work items run in softirq context, like the tasklets they
+ * replace.
+ */
+static inline void pcie_schedule_tx(struct pcie_priv *pcie_priv)
+{
+	queue_work(system_bh_wq, &pcie_priv->tx_work);
+}
+
+/* Poll the TX done ring of the 88W8964 again in tx_poll_us. */
+static inline void pcie_arm_tx_poll(struct pcie_priv *pcie_priv)
+{
+	if (pcie_priv->tx_poll_us &&
+	    !hrtimer_active(&pcie_priv->tx_poll_timer))
+		hrtimer_start(&pcie_priv->tx_poll_timer,
+			      us_to_ktime(pcie_priv->tx_poll_us),
+			      HRTIMER_MODE_REL);
 }
 
 #endif /* _DEV_H_ */

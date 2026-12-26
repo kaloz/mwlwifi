@@ -21,6 +21,8 @@
 #include "core.h"
 #include "utils.h"
 
+const u8 TX_HISTO_PER_THRES[TX_RATE_HISTO_PER_CNT - 1] = {6, 12, 20, 30};
+
 static unsigned short phy_rate[][5] = {
 	{2,   13,  15,  27,  30},   /* 0  */
 	{4,   26,  29,  54,  60},   /* 1  */
@@ -240,9 +242,10 @@ u32 utils_get_init_tx_rate(struct mwl_priv *priv, struct ieee80211_conf *conf,
 		break;
 	}
 
-	tx_rate = (format | (bw << MWL_TX_RATE_BANDWIDTH_SHIFT) |
-		(TX_RATE_INFO_SHORT_GI << MWL_TX_RATE_SHORTGI_SHIFT) |
-		(rate_mcs << MWL_TX_RATE_RATEIDMCS_SHIFT));
+	tx_rate = FIELD_PREP(MWL_TX_RATE_FORMAT_MASK, format) |
+		FIELD_PREP(MWL_TX_RATE_BANDWIDTH_MASK, bw) |
+		FIELD_PREP(MWL_TX_RATE_SHORTGI_MASK, TX_RATE_INFO_SHORT_GI) |
+		FIELD_PREP(MWL_TX_RATE_RATEIDMCS_MASK, rate_mcs);
 
 	return tx_rate;
 }
@@ -251,15 +254,12 @@ struct mwl_vif *utils_find_vif_bss(struct mwl_priv *priv, u8 *bssid)
 {
 	struct mwl_vif *mwl_vif;
 
-	spin_lock_bh(&priv->vif_lock);
-	list_for_each_entry(mwl_vif, &priv->vif_list, list) {
-		if (ether_addr_equal(bssid, mwl_vif->bssid)) {
-			spin_unlock_bh(&priv->vif_lock);
-			return mwl_vif;
-		}
-	}
-	spin_unlock_bh(&priv->vif_lock);
+	lockdep_assert_held(&priv->vif_lock);
 
+	list_for_each_entry(mwl_vif, &priv->vif_list, list) {
+		if (ether_addr_equal(bssid, mwl_vif->bssid))
+			return mwl_vif;
+	}
 	return NULL;
 }
 
@@ -268,17 +268,13 @@ struct mwl_sta *utils_find_sta(struct mwl_priv *priv, u8 *addr)
 	struct mwl_sta *sta_info;
 	struct ieee80211_sta *sta;
 
-	spin_lock_bh(&priv->sta_lock);
-	list_for_each_entry(sta_info, &priv->sta_list, list) {
-		sta = container_of((void *)sta_info, struct ieee80211_sta,
-				   drv_priv);
-		if (ether_addr_equal(addr, sta->addr)) {
-			spin_unlock_bh(&priv->sta_lock);
-			return sta_info;
-		}
-	}
-	spin_unlock_bh(&priv->sta_lock);
+	lockdep_assert_held(&priv->sta_lock);
 
+	list_for_each_entry(sta_info, &priv->sta_list, list) {
+		sta = mwl_sta_to_ieee80211(sta_info);
+		if (ether_addr_equal(addr, sta->addr))
+			return sta_info;
+	}
 	return NULL;
 }
 
@@ -291,8 +287,7 @@ struct mwl_sta *utils_find_sta_by_aid(struct mwl_priv *priv, u16 aid)
 	lockdep_assert_held(&priv->sta_lock);
 
 	list_for_each_entry(sta_info, &priv->sta_list, list) {
-		sta = container_of((void *)sta_info, struct ieee80211_sta,
-				   drv_priv);
+		sta = mwl_sta_to_ieee80211(sta_info);
 		if (sta->aid == aid)
 			return sta_info;
 	}
@@ -304,281 +299,17 @@ struct mwl_sta *utils_find_sta_by_id(struct mwl_priv *priv, u16 stnid)
 {
 	struct mwl_sta *sta_info;
 
-	spin_lock_bh(&priv->sta_lock);
+	lockdep_assert_held(&priv->sta_lock);
+
 	list_for_each_entry(sta_info, &priv->sta_list, list) {
-		if (sta_info->stnid == stnid) {
-			spin_unlock_bh(&priv->sta_lock);
+		if (sta_info->stnid == stnid)
 			return sta_info;
-		}
 	}
-	spin_unlock_bh(&priv->sta_lock);
-
 	return NULL;
-}
-
-void utils_dump_data_info(const char *prefix_str, const void *buf, size_t len)
-{
-	print_hex_dump(KERN_INFO, prefix_str, DUMP_PREFIX_OFFSET,
-		       16, 1, buf, len, true);
 }
 
 void utils_dump_data_debug(const char *prefix_str, const void *buf, size_t len)
 {
 	print_hex_dump(KERN_DEBUG, prefix_str, DUMP_PREFIX_OFFSET,
 		       16, 1, buf, len, true);
-}
-
-bool utils_is_non_amsdu_packet(const void *packet, bool mac80211)
-{
-	const u8 *data = packet;
-	struct ieee80211_hdr *wh;
-	__be16 *protocol;
-	struct iphdr *iph;
-	struct udphdr *udph;
-
-	if (mac80211) {
-		/* mac80211 packet */
-		wh = (struct ieee80211_hdr *)data;
-		data += ieee80211_hdrlen(wh->frame_control) + 6;
-		protocol = (__be16 *)data;
-	} else {
-		/* mac802.3 packet */
-		data += (2 * ETH_ALEN);
-		protocol = (__be16 *)data;
-	}
-
-	if (*protocol == cpu_to_be16(ETH_P_PAE))
-		return true;
-
-	if (*protocol == htons(ETH_P_ARP))
-		return true;
-
-	if (*protocol == htons(ETH_P_IP)) {
-		data += sizeof(__be16);
-		iph = (struct iphdr *)data;
-		if (iph->protocol == IPPROTO_ICMP)
-			return true;
-		if (iph->protocol == IPPROTO_UDP) {
-			data += (iph->ihl * 4);
-			udph = (struct udphdr *)data;
-			if (((udph->source == htons(68)) &&
-			    (udph->dest == htons(67))) ||
-			    ((udph->source == htons(67)) &&
-			    (udph->dest == htons(68))))
-				return true;
-		}
-	}
-
-	return false;
-}
-
-bool utils_is_arp(const void *packet, bool mac80211, u16 *arp_op)
-{
-	const u8 *data = packet;
-	struct ieee80211_hdr *wh;
-	__be16 *protocol;
-	struct arphdr *arph;
-
-	if (mac80211) {
-		/* mac80211 packet */
-		wh = (struct ieee80211_hdr *)data;
-		data += ieee80211_hdrlen(wh->frame_control) + 6;
-		protocol = (__be16 *)data;
-	} else {
-		/* mac802.3 packet */
-		data += (2 * ETH_ALEN);
-		protocol = (__be16 *)data;
-	}
-
-	if (*protocol == htons(ETH_P_ARP)) {
-		data += sizeof(__be16);
-		arph = (struct arphdr *)data;
-		*arp_op = ntohs(arph->ar_op);
-		return true;
-	}
-
-	return false;
-}
-
-bool utils_is_icmp_echo(const void *packet, bool mac80211, u8 *type)
-{
-	const u8 *data = packet;
-	struct ieee80211_hdr *wh;
-	__be16 *protocol;
-	struct iphdr *iph;
-	struct icmphdr *icmph;
-
-	if (mac80211) {
-		/* mac80211 packet */
-		wh = (struct ieee80211_hdr *)data;
-		data += ieee80211_hdrlen(wh->frame_control) + 6;
-		protocol = (__be16 *)data;
-	} else {
-		/* mac802.3 packet */
-		data += (2 * ETH_ALEN);
-		protocol = (__be16 *)data;
-	}
-
-	if (*protocol == htons(ETH_P_IP)) {
-		data += sizeof(__be16);
-		iph = (struct iphdr *)data;
-		if (iph->protocol == IPPROTO_ICMP) {
-			data += (iph->ihl * 4);
-			icmph = (struct icmphdr *)data;
-			*type = icmph->type;
-			return true;
-		}
-	}
-
-	return false;
-}
-
-bool utils_is_dhcp(const void *packet, bool mac80211, u8 *op, u8 *dhcp_client)
-{
-	const u8 *data = packet;
-	struct ieee80211_hdr *wh;
-	__be16 *protocol;
-	struct iphdr *iph;
-	struct udphdr *udph;
-
-	if (mac80211) {
-		/* mac80211 packet */
-		wh = (struct ieee80211_hdr *)data;
-		data += ieee80211_hdrlen(wh->frame_control) + 6;
-		protocol = (__be16 *)data;
-	} else {
-		/* mac802.3 packet */
-		data += (2 * ETH_ALEN);
-		protocol = (__be16 *)data;
-	}
-
-	if (*protocol == htons(ETH_P_IP)) {
-		data += sizeof(__be16);
-		iph = (struct iphdr *)data;
-		if (iph->protocol == IPPROTO_UDP) {
-			data += (iph->ihl * 4);
-			udph = (struct udphdr *)data;
-			if (((udph->source == htons(68)) &&
-			    (udph->dest == htons(67))) ||
-			    ((udph->source == htons(67)) &&
-			    (udph->dest == htons(68)))) {
-				data += sizeof(struct udphdr);
-				*op = *data;
-				ether_addr_copy(dhcp_client, data + 28);
-				return true;
-			}
-		}
-	}
-
-	return false;
-}
-
-void utils_dump_arp(const void *packet, bool mac80211, size_t len)
-{
-	const u8 *data = packet;
-	struct ieee80211_hdr *wh;
-	__be16 *protocol;
-	struct arphdr *arph;
-
-	if (mac80211) {
-		/* mac80211 packet */
-		wh = (struct ieee80211_hdr *)data;
-		data += ieee80211_hdrlen(wh->frame_control) + 6;
-		protocol = (__be16 *)data;
-	} else {
-		/* mac802.3 packet */
-		data += (2 * ETH_ALEN);
-		protocol = (__be16 *)data;
-	}
-
-	if (*protocol == htons(ETH_P_ARP)) {
-		data += sizeof(__be16);
-		arph = (struct arphdr *)data;
-		if (arph->ar_op == htons(ARPOP_REQUEST))
-			utils_dump_data_info("ARP REQUEST: ", packet, len);
-		else if (arph->ar_op == htons(ARPOP_REPLY))
-			utils_dump_data_info("ARP REPLY: ", packet, len);
-	}
-}
-
-void utils_dump_icmp_echo(const void *packet, bool mac80211, size_t len)
-{
-	const u8 *data = packet;
-	struct ieee80211_hdr *wh;
-	__be16 *protocol;
-	struct iphdr *iph;
-	struct icmphdr *icmph;
-
-	if (mac80211) {
-		/* mac80211 packet */
-		wh = (struct ieee80211_hdr *)data;
-		data += ieee80211_hdrlen(wh->frame_control) + 6;
-		protocol = (__be16 *)data;
-	} else {
-		/* mac802.3 packet */
-		data += (2 * ETH_ALEN);
-		protocol = (__be16 *)data;
-	}
-
-	if (*protocol == htons(ETH_P_IP)) {
-		data += sizeof(__be16);
-		iph = (struct iphdr *)data;
-		if (iph->protocol == IPPROTO_ICMP) {
-			data += (iph->ihl * 4);
-			icmph = (struct icmphdr *)data;
-			if (icmph->type == ICMP_ECHO)
-				utils_dump_data_info("ECHO REQUEST: ",
-						     packet, len);
-			else if (icmph->type == ICMP_ECHOREPLY)
-				utils_dump_data_info("ECHO REPLY: ",
-						     packet, len);
-		}
-	}
-}
-
-void utils_dump_dhcp(const void *packet, bool mac80211, size_t len)
-{
-	const u8 *data = packet;
-	struct ieee80211_hdr *wh;
-	__be16 *protocol;
-	struct iphdr *iph;
-	struct udphdr *udph;
-	const char *dhcp_op[8] = {
-		"DHCPDISCOVER",
-		"DHCPOFFER",
-		"DHCPREQUEST",
-		"DHCPDECLINE",
-		"DHCPACK",
-		"DHCPNAK",
-		"DHCPRELEASE",
-		"DHCPINFORM"
-	};
-
-	if (mac80211) {
-		/* mac80211 packet */
-		wh = (struct ieee80211_hdr *)data;
-		data += ieee80211_hdrlen(wh->frame_control) + 6;
-		protocol = (__be16 *)data;
-	} else {
-		/* mac802.3 packet */
-		data += (2 * ETH_ALEN);
-		protocol = (__be16 *)data;
-	}
-
-	if (*protocol == htons(ETH_P_IP)) {
-		data += sizeof(__be16);
-		iph = (struct iphdr *)data;
-		if (iph->protocol == IPPROTO_UDP) {
-			data += (iph->ihl * 4);
-			udph = (struct udphdr *)data;
-			if (((udph->source == htons(68)) &&
-			    (udph->dest == htons(67))) ||
-			    ((udph->source == htons(67)) &&
-			    (udph->dest == htons(68)))) {
-				data += sizeof(struct udphdr);
-				utils_dump_data_info(dhcp_op[*data - 1],
-						     packet, len);
-			}
-		}
-	}
 }

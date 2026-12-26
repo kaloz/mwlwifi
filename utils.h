@@ -36,6 +36,14 @@
 #define DHCPRELEASE     7
 #define DHCPINFORM      8
 
+/* Monitor copies of decrypted frames must not claim to be protected. */
+static inline void utils_clear_protected(struct sk_buff *skb)
+{
+	struct ieee80211_hdr *wh = (void *)skb->data;
+
+	wh->frame_control &= ~cpu_to_le16(IEEE80211_FCTL_PROTECTED);
+}
+
 static inline bool utils_is_crypted(struct ieee80211_hdr *wh)
 {
 	if (!ieee80211_has_protected(wh->frame_control))
@@ -96,17 +104,16 @@ static inline int utils_tid_to_ac(u8 tid)
 	return -1;
 }
 
-static inline int utils_assign_stnid(struct mwl_priv *priv, int macid, u16 aid)
+static inline int utils_assign_stnid(struct mwl_priv *priv, int macid, u16 aid,
+				     int max)
 {
 	int stnid;
 	int i;
 
-	spin_lock_bh(&priv->stnid_lock);
+	guard(spinlock_bh)(&priv->stnid_lock);
 	stnid = priv->available_stnid;
-	if (stnid >= priv->stnid_num) {
-		spin_unlock_bh(&priv->stnid_lock);
+	if (stnid >= max)
 		return 0;
-	}
 	priv->stnid[stnid].macid = macid;
 	priv->stnid[stnid].aid = aid;
 	stnid++;
@@ -115,13 +122,12 @@ static inline int utils_assign_stnid(struct mwl_priv *priv, int macid, u16 aid)
 			break;
 	}
 	priv->available_stnid = i;
-	spin_unlock_bh(&priv->stnid_lock);
 	return stnid;
 }
 
 static inline void utils_free_stnid(struct mwl_priv *priv, u16 stnid)
 {
-	spin_lock_bh(&priv->stnid_lock);
+	guard(spinlock_bh)(&priv->stnid_lock);
 	if (stnid && (stnid <= priv->stnid_num)) {
 		stnid--;
 		priv->stnid[stnid].macid = 0;
@@ -129,7 +135,6 @@ static inline void utils_free_stnid(struct mwl_priv *priv, u16 stnid)
 		if (priv->available_stnid > stnid)
 			priv->available_stnid = stnid;
 	}
-	spin_unlock_bh(&priv->stnid_lock);
 }
 
 int utils_get_phy_rate(u8 format, u8 bandwidth, u8 short_gi, u8 mcs_id);
@@ -139,6 +144,10 @@ u8 utils_get_rate_id(u8 rate);
 u32 utils_get_init_tx_rate(struct mwl_priv *priv, struct ieee80211_conf *conf,
 			   struct ieee80211_sta *sta);
 
+/* The caller holds vif_lock (utils_find_vif_bss()) or sta_lock (the
+ * others) for as long as it uses what they return: the interface or
+ * station can be freed once it is dropped.
+ */
 struct mwl_vif *utils_find_vif_bss(struct mwl_priv *priv, u8 *bssid);
 
 struct mwl_sta *utils_find_sta(struct mwl_priv *priv, u8 *addr);
@@ -147,22 +156,6 @@ struct mwl_sta *utils_find_sta_by_aid(struct mwl_priv *priv, u16 aid);
 
 struct mwl_sta *utils_find_sta_by_id(struct mwl_priv *priv, u16 stnid);
 
-void utils_dump_data_info(const char *prefix_str, const void *buf, size_t len);
-
 void utils_dump_data_debug(const char *prefix_str, const void *buf, size_t len);
-
-bool utils_is_non_amsdu_packet(const void *packet, bool mac80211);
-
-bool utils_is_arp(const void *packet, bool mac80211, u16 *arp_op);
-
-bool utils_is_icmp_echo(const void *packet, bool mac80211, u8 *type);
-
-bool utils_is_dhcp(const void *packet, bool mac80211, u8 *op, u8 *dhcp_client);
-
-void utils_dump_arp(const void *packet, bool mac80211, size_t len);
-
-void utils_dump_icmp_echo(const void *packet, bool mac80211, size_t len);
-
-void utils_dump_dhcp(const void *packet, bool mac80211, size_t len);
 
 #endif /* _UTILS_H_ */

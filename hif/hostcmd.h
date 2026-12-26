@@ -20,6 +20,8 @@
 #ifndef _HOSTCMD_H_
 #define _HOSTCMD_H_
 
+#include <linux/bitfield.h>
+
 /* 16 bit host command code */
 #define HOSTCMD_CMD_GET_HW_SPEC                 0x0003
 #define HOSTCMD_CMD_SET_HW_SPEC                 0x0004
@@ -32,7 +34,6 @@
 #define HOSTCMD_CMD_802_11_TX_POWER             0x001f
 #define HOSTCMD_CMD_802_11_RF_ANTENNA           0x0020
 #define HOSTCMD_CMD_BROADCAST_SSID_ENABLE       0x0050 /* per-vif */
-#define HOSTCMD_CMD_SET_CFG                     0x008f
 #define HOSTCMD_CMD_SET_RF_CHANNEL              0x010a
 #define HOSTCMD_CMD_SET_AID                     0x010d /* per-vif */
 #define HOSTCMD_CMD_SET_INFRA_MODE              0x010e /* per-vif */
@@ -54,6 +55,7 @@
 #define HOSTCMD_CMD_AP_BEACON                   0x1101 /* per-vif */
 #define HOSTCMD_CMD_SET_WDS_MODE                0x1110 /* per-vif */
 #define HOSTCMD_CMD_SET_NEW_STN                 0x1111 /* per-vif */
+#define HOSTCMD_CMD_SET_STA_RATES               0x11F0 /* open firmware */
 #define HOSTCMD_CMD_SET_APMODE                  0x1114
 #define HOSTCMD_CMD_SET_SWITCH_CHANNEL          0x1121
 #define HOSTCMD_CMD_UPDATE_ENCRYPTION           0x1122 /* per-vif */
@@ -82,8 +84,12 @@
 #define HOSTCMD_CMD_GET_FW_REGION_CODE_SC4      0x118A
 #define HOSTCMD_CMD_GET_DEVICE_PWR_TBL_SC4      0x118B
 #define HOSTCMD_CMD_SET_RTS_RETRY	        0x119A
+#define HOSTCMD_CMD_SET_HOST_BEACON             0x11a0
 #define HOSTCMD_CMD_QUIET_MODE                  0x1201
 #define HOSTCMD_CMD_CORE_DUMP_DIAG_MODE         0x1202
+/* 0x1203 means a different command to each firmware: SLOT_TIME_MWL8997 is
+ * only sent to the 88W8997 and GET_FW_CORE_DUMP only to the 88W8964.
+ */
 #define HOSTCMD_CMD_802_11_SLOT_TIME_MWL8997    0x1203
 #define HOSTCMD_CMD_GET_FW_CORE_DUMP            0x1203
 #define HOSTCMD_CMD_EDMAC_CTRL                  0x1204
@@ -142,17 +148,18 @@
 
 #define KEY_TYPE_ID_WEP                         0x00
 #define KEY_TYPE_ID_TKIP                        0x01
-#define KEY_TYPE_ID_CCMP			0x02
-#define KEY_TYPE_ID_UNKNOWN			0x03
-#define KEY_TYPE_ID_CCMP_256			0x04
-#define KEY_TYPE_ID_GCMP			0x05
-#define KEY_TYPE_ID_GCMP_256			0x06
+#define KEY_TYPE_ID_CCMP                        0x02
+#define KEY_TYPE_ID_CCMP_256                    0x04
+#define KEY_TYPE_ID_GCMP                        0x05
+#define KEY_TYPE_ID_GCMP_256                    0x06
 
 /* Group key for RX only */
 #define ENCR_KEY_FLAG_RXGROUPKEY                0x00000002
 #define ENCR_KEY_FLAG_TXGROUPKEY                0x00000004
 #define ENCR_KEY_FLAG_PAIRWISE                  0x00000008
 #define ENCR_KEY_FLAG_TSC_VALID                 0x00000040
+/* open firmware: station id whose key slot takes a mesh peer's group key */
+#define ENCR_KEY_FLAG_GRP_STNID_SHIFT           8
 #define ENCR_KEY_FLAG_WEP_TXKEY                 0x01000000
 #define ENCR_KEY_FLAG_MICKEY_VALID              0x02000000
 
@@ -179,16 +186,11 @@
 
 #define HW_SET_PARMS_FEATURES_HOST_PROBE_RESP   0x00000020
 
-#define EDMAC_2G_ENABLE_MASK                    0x00000001
-#define EDMAC_2G_ENABLE_SHIFT                   0x0
-#define EDMAC_5G_ENABLE_MASK                    0x00000002
-#define EDMAC_5G_ENABLE_SHIFT                   0x1
-#define EDMAC_2G_THRESHOLD_OFFSET_MASK          0x00000FF0
-#define EDMAC_2G_THRESHOLD_OFFSET_SHIFT         0x4
-#define EDMAC_5G_THRESHOLD_OFFSET_MASK          0x000FF000
-#define EDMAC_5G_THRESHOLD_OFFSET_SHIFT         0xC
-#define EDMAC_QLOCK_BITMAP_MASK                 0x0FF00000
-#define EDMAC_QLOCK_BITMAP_SHIFT                0x14
+#define EDMAC_2G_ENABLE_MASK                    BIT(0)
+#define EDMAC_5G_ENABLE_MASK                    BIT(1)
+#define EDMAC_2G_THRESHOLD_OFFSET_MASK          GENMASK(11, 4)
+#define EDMAC_5G_THRESHOLD_OFFSET_MASK          GENMASK(19, 12)
+#define EDMAC_QLOCK_BITMAP_MASK                 GENMASK(27, 20)
 
 enum {
 	WL_DISABLE = 0,
@@ -415,25 +417,10 @@ struct hostcmd_cmd_broadcast_ssid_enable {
 	__le32 hidden_ssid_info;
 } __packed;
 
-/* HOSTCMD_CMD_SET_CFG */
-struct hostcmd_cmd_set_cfg {
-	struct hostcmd_header cmd_hdr;
-	/* Action */
-	__le16 action;
-	/* Type */
-	__le16 type;
-	/* Data length */
-	__le16 data_len;
-	/* Data */
-	u8 data[1];
-} __packed;
-
 /* HOSTCMD_CMD_SET_RF_CHANNEL */
-#define FREQ_BAND_MASK     0x0000003f
-#define CHNL_WIDTH_MASK    0x000007c0
-#define CHNL_WIDTH_SHIFT   6
-#define ACT_PRIMARY_MASK   0x00003800
-#define ACT_PRIMARY_SHIFT  11
+#define FREQ_BAND_MASK     GENMASK(5, 0)
+#define CHNL_WIDTH_MASK    GENMASK(10, 6)
+#define ACT_PRIMARY_MASK   GENMASK(13, 11)
 
 struct hostcmd_cmd_set_rf_channel {
 	struct hostcmd_header cmd_hdr;
@@ -543,6 +530,9 @@ struct hostcmd_cmd_set_fixed_rate {
 	u8 management_rate;
 } __packed;
 
+/* Size of the firmware's SET_IES proprietary element buffer */
+#define MWL_IE_LIST_PROPRIETARY_LEN 112
+
 /* HOSTCMD_CMD_SET_IES */
 struct hostcmd_cmd_set_ies {
 	struct hostcmd_header cmd_hdr;
@@ -553,7 +543,7 @@ struct hostcmd_cmd_set_ies {
 	/*Buffer size same as Generic_Beacon*/
 	u8 ie_list_ht[148];
 	u8 ie_list_vht[24];
-	u8 ie_list_proprietary[112];
+	u8 ie_list_proprietary[MWL_IE_LIST_PROPRIETARY_LEN];
 } __packed;
 
 /* HOSTCMD_CMD_SET_LINKADAPT_CS_MODE */
@@ -577,6 +567,9 @@ struct hostcmd_cmd_set_mac_addr {
 } __packed;
 
 /* HOSTCMD_CMD_SET_RATE_ADAPT_MODE */
+#define RATE_ADAPT_MODE_INDOOR  0
+#define RATE_ADAPT_MODE_OUTDOOR 1
+
 struct hostcmd_cmd_set_rate_adapt_mode {
 	struct hostcmd_header cmd_hdr;
 	__le16 action;
@@ -637,7 +630,8 @@ union phy_params {
 	struct ds_params ds_param_set;
 } __packed;
 
-struct rsn_ie {
+/* WPA vendor IE (00:50:f2 type 1), not the RSN element */
+struct wpa_ie {
 	u8 elem_id;
 	u8 len;
 	u8 oui_type[4];              /* 00:50:f2:01 */
@@ -710,7 +704,7 @@ struct start_cmd {
 	__le16 cap_info;
 	u8 b_rate_set[SYSADPT_MAX_DATA_RATES_G];
 	u8 op_rate_set[SYSADPT_MAX_DATA_RATES_G];
-	struct rsn_ie rsn_ie;
+	struct wpa_ie wpa_ie;
 	struct rsn48_ie rsn48_ie;
 	struct wmm_param_elem wmm_param;
 	struct country country;
@@ -731,6 +725,13 @@ struct add_ht_info {
 	__le16 op_mode;
 	__le16 stbc;
 } __packed;
+
+/* The firmware legacy rate bitmap has the 2.4 GHz rate set in bits 0-12:
+ * bits 0-4 are 1, 2, 5.5, 11 and 22 Mbps, bits 5-12 are 6-54 Mbps OFDM.
+ * This matches mwl_rates_24[] index for index. 5 GHz has only the OFDM
+ * rates, so its supp_rates bitmap has to be shifted past the CCK bits.
+ */
+#define HOSTCMD_LEGACY_RATE_OFDM_SHIFT          5
 
 struct peer_info {
 	__le32 legacy_rate_bitmap;
@@ -761,6 +762,13 @@ struct hostcmd_cmd_set_new_stn {
 	__le32 fw_sta_ptr;
 } __packed;
 
+/* HOSTCMD_CMD_SET_STA_RATES: new rate block of a known station (open firmware) */
+struct hostcmd_cmd_set_sta_rates {
+	struct hostcmd_header cmd_hdr;
+	u8 mac_addr[ETH_ALEN];
+	struct peer_info peer_info;
+} __packed;
+
 struct retry_cnt_qos {
 	u8 retry_cfg_enable;
 	u8 retry_cnt_BK;
@@ -783,8 +791,17 @@ struct peer_info_sc4 {
 	/* 0:20Mhz, 1:40Mhz, 2:80Mhz, 3:160 or 80+80Mhz */
 	u8 vht_rx_channel_width;
 	struct retry_cnt_qos retry_cnt_qos;
-	u8 assoc_rssi;
+	u8 assoc_rssi;               /* SC4_RATE_START_ */
 } __packed;
+
+/* The firmware starts the rate control of a station by its signal in -dBm: at
+ * the fastest rate below 70, half way up from 70 on, a quarter from 80 on.
+ * From the fastest one, a distant station gets almost nothing for 1 to 3 s
+ * after each association. From half way up, a close one is at full speed
+ * 0.2 s later. The signal the radio reports tells them apart too badly
+ * (-62 and -64 dBm for 750 and 330 Mbit/s): start all of them half way.
+ */
+#define SC4_RATE_START_HALF	70
 
 struct hostcmd_cmd_set_new_stn_sc4 {
 	struct hostcmd_header cmd_hdr;
@@ -826,7 +843,7 @@ struct hostcmd_cmd_update_encryption {
 	/* size of the data buffer attached. */
 	__le32 data_length;
 	u8 mac_addr[ETH_ALEN];
-	u8 action_data[1];
+	u8 action_data[];
 } __packed;
 
 struct wep_type_key {
@@ -897,13 +914,11 @@ struct hostcmd_cmd_set_key {
 } __packed;
 
 /* HOSTCMD_CMD_BASTREAM */
-#define BA_TYPE_MASK           0x00000001
-#define BA_DIRECTION_MASK      0x0000000e
-#define BA_DIRECTION_SHIFT     1
+#define BA_TYPE_MASK           BIT(0)
+#define BA_DIRECTION_MASK      GENMASK(3, 1)
 
-#define BA_TYPE_MASK_NDP       0x00000003
-#define BA_DIRECTION_MASK_NDP  0x0000001c
-#define BA_DIRECTION_SHIFT_NDP 2
+#define BA_TYPE_MASK_NDP       GENMASK(1, 0)
+#define BA_DIRECTION_MASK_NDP  GENMASK(4, 2)
 
 struct ba_context {
 	__le32 context;
@@ -1072,7 +1087,7 @@ struct hostcmd_cmd_set_bftype {
 /* HOSTCMD_CMD_GET_TEMP */
 struct hostcmd_cmd_get_temp {
 	struct hostcmd_header cmd_hdr;
-	__le32 celcius;
+	__le32 temperature;
 	__le32 raw_data;
 } __packed;
 
@@ -1261,10 +1276,7 @@ struct hostcmd_cmd_edmac_ctrl {
 } __packed;
 
 /* HOSTCMD_CMD_TXPWRLMT_CFG */
-#define TXPWRLMT_CFG_VERSION_INFO_LEN 0x4
 #define TXPWRLMT_CFG_MAX_SUBBAND_INFO 0x5
-#define TXPWRLMT_CFG_SIG_LEN          0x4
-#define TXPWRLMT_CFG_SIGNATURE        0xA1240E01
 
 struct hostcmd_cmd_txpwrlmt_cfg {
 	struct hostcmd_header cmd_hdr;
@@ -1279,16 +1291,7 @@ struct hostcmd_cmd_txpwrlmt_cfg {
 	/*number of entries*/
 	__le16 num_entries;
 	/* Data */
-	u8 data[1];
-} __packed;
-
-struct mwl_txpwrlmt_cfg_entry_hdr {
-	/* subband id */
-	__le16 id;
-	/* length */
-	__le16 len;
-	/* number of entries */
-	__le16 num_entries;
+	u8 data[];
 } __packed;
 
 /* HOSTCMD_CMD_MCAST_CTS */
@@ -1299,6 +1302,19 @@ struct hostcmd_cmd_mcast_cts {
 
 /* HOSTCMD_CMD_SET_WDS_MODE */
 /* HOSTCMD_CMD_SET_NO_ACK */
+/* HOSTCMD_CMD_SET_HOST_BEACON: the body of a beacon frame, from the timestamp
+ * on. The firmware puts its own TIM in place of the one in there. No body: the
+ * firmware goes back to the beacon it builds itself.
+ */
+#define MWL_HOST_BEACON_MAX_LEN 0x230
+
+struct hostcmd_cmd_set_host_beacon {
+	struct hostcmd_header cmd_hdr;
+	__le16 len;
+	__le16 reserved;
+	u8 body[MWL_HOST_BEACON_MAX_LEN];
+} __packed;
+
 /* HOSTCMD_CMD_SET_NO_STEER */
 struct hostcmd_cmd_basic_cmd {
 	struct hostcmd_header cmd_hdr;

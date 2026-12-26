@@ -38,13 +38,6 @@ static inline unsigned int mwl_hif_get_tx_head_room(struct ieee80211_hw *hw)
 	return priv->hif.ops->tx_head_room;
 }
 
-static inline unsigned int mwl_hif_get_ampdu_num(struct ieee80211_hw *hw)
-{
-	struct mwl_priv *priv = hw->priv;
-
-	return priv->hif.ops->ampdu_num;
-}
-
 static inline void mwl_hif_reset(struct ieee80211_hw *hw)
 {
 	struct mwl_priv *priv = hw->priv;
@@ -71,37 +64,31 @@ static inline void mwl_hif_deinit(struct ieee80211_hw *hw)
 		priv->hif.ops->deinit(hw);
 }
 
-static inline int mwl_hif_get_info(struct ieee80211_hw *hw,
-				   char *buf, size_t size)
+static inline void mwl_hif_get_info(struct ieee80211_hw *hw,
+				    struct seq_file *s)
 {
 	struct mwl_priv *priv = hw->priv;
 
 	if (priv->hif.ops->get_info)
-		return priv->hif.ops->get_info(hw, buf, size);
-	else
-		return 0;
+		priv->hif.ops->get_info(hw, s);
 }
 
-static inline int mwl_hif_get_tx_status(struct ieee80211_hw *hw,
-					char *buf, size_t size)
+static inline void mwl_hif_get_tx_status(struct ieee80211_hw *hw,
+					 struct seq_file *s)
 {
 	struct mwl_priv *priv = hw->priv;
 
 	if (priv->hif.ops->get_tx_status)
-		return priv->hif.ops->get_tx_status(hw, buf, size);
-	else
-		return 0;
+		priv->hif.ops->get_tx_status(hw, s);
 }
 
-static inline int mwl_hif_get_rx_status(struct ieee80211_hw *hw,
-					char *buf, size_t size)
+static inline void mwl_hif_get_rx_status(struct ieee80211_hw *hw,
+					 struct seq_file *s)
 {
 	struct mwl_priv *priv = hw->priv;
 
 	if (priv->hif.ops->get_rx_status)
-		return priv->hif.ops->get_rx_status(hw, buf, size);
-	else
-		return 0;
+		priv->hif.ops->get_rx_status(hw, s);
 }
 
 static inline void mwl_hif_enable_data_tasks(struct ieee80211_hw *hw)
@@ -230,22 +217,26 @@ static inline void mwl_hif_tx_del_sta_amsdu_pkts(struct ieee80211_hw *hw,
 		priv->hif.ops->tx_del_sta_amsdu_pkts(hw, sta);
 }
 
+/* Without its own wake_tx_queue, a chip gets its frames through the .tx
+ * op, from mac80211's TXQs.
+ */
+static inline void mwl_hif_wake_tx_queue(struct ieee80211_hw *hw,
+					 struct ieee80211_txq *txq)
+{
+	struct mwl_priv *priv = hw->priv;
+
+	if (priv->hif.ops->wake_tx_queue)
+		priv->hif.ops->wake_tx_queue(hw, txq);
+	else
+		ieee80211_handle_wake_tx_queue(hw, txq);
+}
+
 static inline void mwl_hif_tx_return_pkts(struct ieee80211_hw *hw)
 {
 	struct mwl_priv *priv = hw->priv;
 
 	if (priv->hif.ops->tx_return_pkts)
 		priv->hif.ops->tx_return_pkts(hw);
-}
-
-static inline struct device_node *mwl_hif_device_node(struct ieee80211_hw *hw)
-{
-	struct mwl_priv *priv = hw->priv;
-
-	if (priv->hif.ops->get_device_node)
-		return priv->hif.ops->get_device_node(hw);
-	else
-		return NULL;
 }
 
 static inline void mwl_hif_get_survey(struct ieee80211_hw *hw,
@@ -255,16 +246,6 @@ static inline void mwl_hif_get_survey(struct ieee80211_hw *hw,
 
 	if (priv->hif.ops->get_survey)
 		priv->hif.ops->get_survey(hw, survey_info);
-}
-
-static inline int mwl_hif_reg_access(struct ieee80211_hw *hw, bool write)
-{
-	struct mwl_priv *priv = hw->priv;
-
-	if (priv->hif.ops->reg_access)
-		return priv->hif.ops->reg_access(hw, write);
-	else
-		return -ENOTSUPP;
 }
 
 static inline void mwl_hif_set_sta_id(struct ieee80211_hw *hw,

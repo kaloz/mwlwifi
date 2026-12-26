@@ -17,41 +17,34 @@
 
 #include <linux/module.h>
 #include <linux/etherdevice.h>
+#include <linux/seq_file.h>
+#include <linux/iopoll.h>
 
 #include "sysadpt.h"
+#include "compat.h"
 #include "core.h"
 #include "utils.h"
-#include "vendor_cmd.h"
 #include "hif/fwcmd.h"
 #include "hif/pcie/dev.h"
 #include "hif/pcie/fwdl.h"
 #include "hif/pcie/8864/tx.h"
-#include "hif/pcie/8864/rx.h"
 #include "hif/pcie/8997/tx.h"
-#include "hif/pcie/8997/rx.h"
+#include "hif/pcie/rx.h"
 #include "hif/pcie/8964/tx_ndp.h"
 #include "hif/pcie/8964/rx_ndp.h"
 
 #define PCIE_DRV_DESC "Marvell Mac80211 Wireless PCIE Network Driver"
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5,15,30)
-#define PCIE_DEV_NAME "Marvell 802.11ac PCIE Adapter"
-#endif
 
-#define MAX_WAIT_FW_COMPLETE_ITERATIONS 10000
+#define FW_CMD_POLL_US                  50
+#define FW_CMD_TIMEOUT_US               (10 * USEC_PER_SEC)
 /* After this many commands in a row without a response, stop waiting long for
  * the firmware: callers hold the wiphy mutex, so a hung firmware would stall
  * everything that configures or queries wireless.
  */
 #define FW_CMD_HUNG_COUNT               3
-#define FW_CMD_HUNG_ITERATIONS          100
+#define FW_CMD_HUNG_TIMEOUT_US          (100 * USEC_PER_MSEC)
 #define CHECK_BA_TRAFFIC_TIME           HZ  /* 1 sec */
 #define CHECK_TX_DONE_TIME              50  /* msec */
-
-static bool rate_adapt_mode = false;
-static bool dwds_stamode = true;
-static bool optimization_level = true;
-static bool dump_hostcmd = false;
-static unsigned int feature = 0x0;
 
 static struct pci_device_id pcie_id_tbl[] = {
 	{ PCI_VDEVICE(MARVELL, 0x2a55),     .driver_data = MWL8864, },
@@ -66,32 +59,24 @@ static struct mwl_chip_info pcie_chip_tbl[] = {
 	[MWL8864] = {
 		.part_name	= "88W8864",
 		.fw_image	= "mwlwifi/88W8864.bin",
-		.cal_file	= NULL,
-		.txpwrlmt_file  = NULL,
 		.antenna_tx	= ANTENNA_TX_4_AUTO,
 		.antenna_rx	= ANTENNA_RX_4_AUTO,
 	},
 	[MWL8897] = {
 		.part_name	= "88W8897",
 		.fw_image	= "mwlwifi/88W8897.bin",
-		.cal_file	= NULL,
-		.txpwrlmt_file  = NULL,
 		.antenna_tx	= ANTENNA_TX_2,
 		.antenna_rx	= ANTENNA_RX_2,
 	},
 	[MWL8964] = {
 		.part_name	= "88W8964",
 		.fw_image	= "mwlwifi/88W8964.bin",
-		.cal_file	= NULL,
-		.txpwrlmt_file  = NULL,
 		.antenna_tx	= ANTENNA_TX_4_AUTO,
 		.antenna_rx	= ANTENNA_RX_4_AUTO,
 	},
 	[MWL8997] = {
 		.part_name	= "88W8997",
 		.fw_image	= "mwlwifi/88W8997.bin",
-		.cal_file	= "mwlwifi/WlanCalData_ext.conf",
-		.txpwrlmt_file  = "mwlwifi/txpwrlmt_cfg.conf",
 		.antenna_tx	= ANTENNA_TX_2,
 		.antenna_rx	= ANTENNA_RX_2,
 	},
@@ -100,65 +85,45 @@ static struct mwl_chip_info pcie_chip_tbl[] = {
 static int pcie_alloc_resource(struct pcie_priv *pcie_priv)
 {
 	struct pci_dev *pdev = pcie_priv->pdev;
-	struct device *dev = &pdev->dev;
-	void __iomem *addr;
+	int bar1 = 1;
 
-	pcie_priv->next_bar_num = 1;	/* 32-bit */
-	if (pci_resource_flags(pdev, 0) & 0x04)
-		pcie_priv->next_bar_num = 2;	/* 64-bit */
+	/* A 64-bit BAR 0 takes two BAR slots. */
+	if (pci_resource_flags(pdev, 0) & IORESOURCE_MEM_64)
+		bar1 = 2;
 
-	addr = devm_ioremap_resource(dev, &pdev->resource[0]);
-	if (IS_ERR(addr)) {
-		pr_err("%s: cannot reserve PCI memory region 0\n",
-		       PCIE_DRV_NAME);
-		goto err;
-	}
-	pcie_priv->iobase0 = addr;
-	pr_debug("iobase0 = %p\n", pcie_priv->iobase0);
+	pcie_priv->iobase0 = pcim_iomap_region(pdev, 0, PCIE_DRV_NAME);
+	if (IS_ERR(pcie_priv->iobase0))
+		return dev_err_probe(&pdev->dev, PTR_ERR(pcie_priv->iobase0),
+				     "cannot map BAR 0\n");
 
-	addr = devm_ioremap_resource(dev,
-				     &pdev->resource[pcie_priv->next_bar_num]);
-	if (IS_ERR(addr)) {
-		pr_err("%s: cannot reserve PCI memory region 1\n",
-		       PCIE_DRV_NAME);
-		goto err;
-	}
-	pcie_priv->iobase1 = addr;
-	pr_debug("iobase1 = %p\n", pcie_priv->iobase1);
+	pcie_priv->iobase1 = pcim_iomap_region(pdev, bar1, PCIE_DRV_NAME);
+	if (IS_ERR(pcie_priv->iobase1))
+		return dev_err_probe(&pdev->dev, PTR_ERR(pcie_priv->iobase1),
+				     "cannot map BAR %d\n", bar1);
 
 	return 0;
-
-err:
-	pr_err("pci alloc fail\n");
-
-	return -EIO;
 }
 
 static u32 pcie_read_mac_reg(struct pcie_priv *pcie_priv, u32 offset)
 {
-	struct mwl_priv *priv = pcie_priv->mwl_priv;
+	struct mwl_priv *priv = pcie_mwl_priv(pcie_priv);
 
 	if (priv->chip_type == MWL8964) {
-		u32 *addr_val = kmalloc(64 * sizeof(u32), GFP_ATOMIC);
-		u32 val;
+		/* The firmware returns as many words as the length asks for. */
+		u32 addr_val[4] = {};
 
-		if (addr_val) {
-			mwl_fwcmd_get_addr_value(priv->hw,
-						 0x8000a000 + offset, 4,
-						 addr_val, 0);
-			val = addr_val[0];
-			kfree(addr_val);
-			return val;
-		}
-		return 0;
-	} else
-		return le32_to_cpu(*(__le32 *)
-		       (MAC_REG_ADDR_PCI(offset)));
+		if (mwl_fwcmd_get_addr_value(priv->hw, 0x8000a000 + offset,
+					     ARRAY_SIZE(addr_val), addr_val, 0))
+			return 0;
+		return addr_val[0];
+	}
+
+	return readl(MAC_REG_ADDR_PCI(offset));
 }
 
 static bool pcie_chk_adapter(struct pcie_priv *pcie_priv)
 {
-	struct mwl_priv *priv = pcie_priv->mwl_priv;
+	struct mwl_priv *priv = pcie_mwl_priv(pcie_priv);
 	u32 regval;
 
 	regval = readl(pcie_priv->iobase1 + MACREG_REG_INT_CODE);
@@ -177,7 +142,7 @@ static bool pcie_chk_adapter(struct pcie_priv *pcie_priv)
 
 static void pcie_send_cmd(struct pcie_priv *pcie_priv)
 {
-	writel(pcie_priv->mwl_priv->pphys_cmd_buf,
+	writel(pcie_mwl_priv(pcie_priv)->pphys_cmd_buf,
 	       pcie_priv->iobase1 + MACREG_REG_GEN_PTR);
 	writel(MACREG_H2ARIC_BIT_DOOR_BELL,
 	       pcie_priv->iobase1 + MACREG_REG_H2A_INTERRUPT_EVENTS);
@@ -185,18 +150,26 @@ static void pcie_send_cmd(struct pcie_priv *pcie_priv)
 
 static int pcie_wait_complete(struct mwl_priv *priv, unsigned short cmd)
 {
-	unsigned int curr_iteration = MAX_WAIT_FW_COMPLETE_ITERATIONS;
-	unsigned short int_code = 0;
+	__le16 *pcmd = priv->pcmd_buf;
+	u32 timeout_us = FW_CMD_TIMEOUT_US;
+	u16 int_code;
 
 	if (priv->cmd_timeouts >= FW_CMD_HUNG_COUNT)
-		curr_iteration = FW_CMD_HUNG_ITERATIONS;
+		timeout_us = FW_CMD_HUNG_TIMEOUT_US;
 
-	do {
-		int_code = le16_to_cpu(*((__le16 *)&priv->pcmd_buf[0]));
-		usleep_range(1000, 2000);
-	} while ((int_code != cmd) && (--curr_iteration) && !priv->rmmod);
+	/* The firmware writes the response code over the command code.
+	 * Most commands take well under a millisecond, so poll finely.
+	 */
+	read_poll_timeout(le16_to_cpu, int_code,
+			  int_code == cmd || READ_ONCE(priv->rmmod),
+			  FW_CMD_POLL_US, timeout_us, false,
+			  READ_ONCE(pcmd[0]));
+	/* Read the response only after its code. */
+	dma_rmb();
 
-	if (curr_iteration == 0) {
+	if (int_code != cmd) {
+		if (priv->rmmod)
+			return -ENODEV;
 		wiphy_err_ratelimited(priv->hw->wiphy,
 				      "cmd 0x%04x=%s timed out, return code 0x%04x\n",
 				      cmd, mwl_fwcmd_get_cmd_string(cmd),
@@ -204,8 +177,63 @@ static int pcie_wait_complete(struct mwl_priv *priv, unsigned short cmd)
 		return -EIO;
 	}
 
+	/* The firmware can post the response before it is ready for the
+	 * next command: without this, the 88W8964 misses a SET_SPECTRUM_MGMT
+	 * doorbell right after AP_BEACON.
+	 */
 	if (priv->chip_type != MWL8997)
 		usleep_range(3000, 5000);
+
+	return 0;
+}
+
+/* Setup shared by every chip's init: locks and the dummy NAPI device. */
+static int pcie_init_napi(struct pcie_priv *pcie_priv,
+			  int (*poll)(struct napi_struct *, int))
+{
+	spin_lock_init(&pcie_priv->tx_desc_lock);
+	pcie_priv->napi_dev = alloc_netdev_dummy(0);
+	if (!pcie_priv->napi_dev)
+		return -ENOMEM;
+	netif_napi_add(pcie_priv->napi_dev, &pcie_priv->napi, poll);
+	return 0;
+}
+
+static void pcie_deinit_napi(struct pcie_priv *pcie_priv)
+{
+	netif_napi_del(&pcie_priv->napi);
+	free_netdev(pcie_priv->napi_dev);
+}
+
+/* Read the HW specifications of the 88W8864/88W8997 and point the
+ * firmware at the RX ring (and, if asked, at the TX rings).
+ */
+static int pcie_get_hw_spec(struct ieee80211_hw *hw, bool tx_rings)
+{
+	struct mwl_priv *priv = hw->priv;
+	struct pcie_priv *pcie_priv = priv->hif.priv;
+	struct pcie_desc_data *desc = pcie_priv->desc_data;
+	struct hostcmd_get_hw_spec spec;
+	int i;
+
+	if (mwl_fwcmd_get_hw_specs(hw, &spec))
+		return -EIO;
+
+	ether_addr_copy(&priv->hw_data.mac_addr[0], spec.permanent_addr);
+	desc[0].wcb_base = le32_to_cpu(spec.wcb_base0) & 0x0000ffff;
+	for (i = 1; i < SYSADPT_TOTAL_TX_QUEUES; i++)
+		desc[i].wcb_base = le32_to_cpu(spec.wcb_base[i - 1]) & 0x0000ffff;
+	desc[0].rx_desc_read = le32_to_cpu(spec.rxpd_rd_ptr) & 0x0000ffff;
+	desc[0].rx_desc_write = le32_to_cpu(spec.rxpd_wr_ptr) & 0x0000ffff;
+	priv->hw_data.fw_release_num = le32_to_cpu(spec.fw_release_num);
+	priv->hw_data.hw_version = spec.version;
+
+	if (tx_rings)
+		for (i = 0; i < SYSADPT_TOTAL_TX_QUEUES; i++)
+			writel(desc[i].pphys_tx_ring,
+			       pcie_priv->iobase0 + desc[i].wcb_base);
+	writel(desc[0].pphys_rx_ring, pcie_priv->iobase0 + desc[0].rx_desc_read);
+	writel(desc[0].pphys_rx_ring, pcie_priv->iobase0 + desc[0].rx_desc_write);
 
 	return 0;
 }
@@ -214,100 +242,53 @@ static int pcie_init_8997(struct ieee80211_hw *hw)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
-	const struct hostcmd_get_hw_spec *get_hw_spec;
-	struct hostcmd_set_hw_spec set_hw_spec;
-	int rc, i;
+	struct hostcmd_set_hw_spec set_hw_spec = {};
+	int rc;
 
-	spin_lock_init(&pcie_priv->int_mask_lock);
-	tasklet_init(&pcie_priv->tx_task,
-		     (void *)pcie_8997_tx_skbs, (unsigned long)hw);
-	tasklet_disable(&pcie_priv->tx_task);
-	tasklet_init(&pcie_priv->tx_done_task,
-		     (void *)pcie_8997_tx_done_task, (unsigned long)hw);
-	tasklet_disable(&pcie_priv->tx_done_task);
-	spin_lock_init(&pcie_priv->tx_desc_lock);
-	pcie_priv->napi_dev = alloc_netdev_dummy(0);
-	if (!pcie_priv->napi_dev)
-		return -ENOMEM;
-	netif_napi_add(pcie_priv->napi_dev, &pcie_priv->napi, pcie_8997_poll_napi);
+	/* The TX work stays disabled until the radio is started. */
+	INIT_WORK(&pcie_priv->tx_work, pcie_8997_tx_skbs);
+	disable_work(&pcie_priv->tx_work);
+	INIT_WORK(&pcie_priv->tx_done_work, pcie_8997_tx_done_task);
+	disable_work(&pcie_priv->tx_done_work);
+	rc = pcie_init_napi(pcie_priv, pcie_rx_poll_napi);
+	if (rc)
+		return rc;
 	pcie_priv->txq_limit = PCIE_TX_QUEUE_LIMIT;
 	pcie_priv->txq_wake_threshold = PCIE_TX_WAKE_Q_THRESHOLD;
 	pcie_priv->recv_limit = PCIE_RECEIVE_LIMIT;
 
 	rc = pcie_8997_tx_init(hw);
-	if (rc) {
-		wiphy_err(hw->wiphy, "%s: fail to initialize TX\n",
-			  PCIE_DRV_NAME);
-		goto err_mwl_tx_init;
-	}
+	if (rc)
+		goto err_napi;
 
-	rc = pcie_8997_rx_init(hw);
-	if (rc) {
-		wiphy_err(hw->wiphy, "%s: fail to initialize RX\n",
-			  PCIE_DRV_NAME);
-		goto err_mwl_rx_init;
-	}
+	rc = pcie_rx_init(hw);
+	if (rc)
+		goto err_tx;
 
-	/* get and prepare HW specifications */
-	get_hw_spec = mwl_fwcmd_get_hw_specs(hw);
-	if (!get_hw_spec) {
-		wiphy_err(hw->wiphy, "%s: fail to get HW specifications\n",
-			  PCIE_DRV_NAME);
-		rc = -EIO;
-		goto err_get_hw_specs;
-	}
-	ether_addr_copy(&priv->hw_data.mac_addr[0],
-			get_hw_spec->permanent_addr);
-	pcie_priv->desc_data[0].wcb_base =
-		le32_to_cpu(get_hw_spec->wcb_base0) & 0x0000ffff;
-	for (i = 1; i < SYSADPT_TOTAL_TX_QUEUES; i++)
-		pcie_priv->desc_data[i].wcb_base =
-			le32_to_cpu(get_hw_spec->wcb_base[i - 1]) & 0x0000ffff;
-	pcie_priv->desc_data[0].rx_desc_read =
-		le32_to_cpu(get_hw_spec->rxpd_rd_ptr) & 0x0000ffff;
-	pcie_priv->desc_data[0].rx_desc_write =
-		le32_to_cpu(get_hw_spec->rxpd_wr_ptr) & 0x0000ffff;
-	priv->hw_data.fw_release_num = le32_to_cpu(get_hw_spec->fw_release_num);
-	priv->hw_data.hw_version = get_hw_spec->version;
-	writel(pcie_priv->desc_data[0].pphys_rx_ring,
-	       pcie_priv->iobase0 + pcie_priv->desc_data[0].rx_desc_read);
-	writel(pcie_priv->desc_data[0].pphys_rx_ring,
-	       pcie_priv->iobase0 + pcie_priv->desc_data[0].rx_desc_write);
+	rc = pcie_get_hw_spec(hw, false);
+	if (rc)
+		goto err_rx;
 
-	/* prepare and set HW specifications */
-	memset(&set_hw_spec, 0, sizeof(set_hw_spec));
-	set_hw_spec.wcb_base[0] =
-			cpu_to_le32(pcie_priv->txbd_ring_pbase);
-	set_hw_spec.tx_wcb_num_per_queue =
-			cpu_to_le32(PCIE_MAX_TXRX_BD);
+	set_hw_spec.wcb_base[0] = cpu_to_le32(pcie_priv->txbd_ring_pbase);
+	set_hw_spec.tx_wcb_num_per_queue = cpu_to_le32(PCIE_MAX_TXRX_BD);
 	set_hw_spec.num_tx_queues = cpu_to_le32(1);
-	set_hw_spec.features |= HW_SET_PARMS_FEATURES_HOST_PROBE_RESP;
-	set_hw_spec.features |= cpu_to_le32(priv->feature);
+	set_hw_spec.features = cpu_to_le32(HW_SET_PARMS_FEATURES_HOST_PROBE_RESP);
 	set_hw_spec.total_rx_wcb = cpu_to_le32(PCIE_MAX_NUM_RX_DESC);
 	set_hw_spec.rxpd_wr_ptr = cpu_to_le32(pcie_priv->desc_data[0].pphys_rx_ring);
 	rc = mwl_fwcmd_set_hw_specs(hw, &set_hw_spec);
 	if (rc) {
 		wiphy_err(hw->wiphy, "%s: fail to set HW specifications\n", PCIE_DRV_NAME);
-		goto err_set_hw_specs;
+		goto err_rx;
 	}
 
-	return rc;
+	return 0;
 
-err_set_hw_specs:
-err_get_hw_specs:
-
-	pcie_8997_rx_deinit(hw);
-
-err_mwl_rx_init:
-
+err_rx:
+	pcie_rx_deinit(hw);
+err_tx:
 	pcie_8997_tx_deinit(hw);
-
-err_mwl_tx_init:
-	netif_napi_del(&pcie_priv->napi);
-	free_netdev(pcie_priv->napi_dev);
-
-	wiphy_err(hw->wiphy, "%s: init fail\n", PCIE_DRV_NAME);
-
+err_napi:
+	pcie_deinit_napi(pcie_priv);
 	return rc;
 }
 
@@ -315,71 +296,37 @@ static int pcie_init_8864(struct ieee80211_hw *hw)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
-	const struct hostcmd_get_hw_spec *get_hw_spec;
-	struct hostcmd_set_hw_spec set_hw_spec;
+	struct hostcmd_set_hw_spec set_hw_spec = {};
 	int rc, i;
 
-	spin_lock_init(&pcie_priv->int_mask_lock);
-	tasklet_init(&pcie_priv->tx_task, (void *)pcie_8864_tx_skbs, (unsigned long)hw);
-	tasklet_disable(&pcie_priv->tx_task);
-	tasklet_init(&pcie_priv->tx_done_task, (void *)pcie_8864_tx_done_task, (unsigned long)hw);
-	tasklet_disable(&pcie_priv->tx_done_task);
-	spin_lock_init(&pcie_priv->tx_desc_lock);
-	pcie_priv->napi_dev = alloc_netdev_dummy(0);
-	if (!pcie_priv->napi_dev)
-		return -ENOMEM;
-	netif_napi_add(pcie_priv->napi_dev, &pcie_priv->napi, pcie_8864_poll_napi);
-	pcie_priv->txq_limit = PCIE_TX_QUEUE_LIMIT;
-	pcie_priv->txq_wake_threshold = PCIE_TX_WAKE_Q_THRESHOLD;
+	/* The TX work stays disabled until the radio is started. */
+	INIT_WORK(&pcie_priv->tx_work, pcie_8864_tx_skbs);
+	disable_work(&pcie_priv->tx_work);
+	INIT_WORK(&pcie_priv->tx_done_work, pcie_8864_tx_done_task);
+	disable_work(&pcie_priv->tx_done_work);
+	rc = pcie_init_napi(pcie_priv, pcie_rx_poll_napi);
+	if (rc)
+		return rc;
+	pcie_priv->tx_target_us = TX_RING_TARGET_US;
 	pcie_priv->recv_limit = PCIE_RECEIVE_LIMIT;
 
 	rc = pcie_8864_tx_init(hw);
-	if (rc) {
-		wiphy_err(hw->wiphy, "%s: fail to initialize TX\n",
-			  PCIE_DRV_NAME);
-		goto err_mwl_tx_init;
-	}
+	if (rc)
+		goto err_napi;
 
-	rc = pcie_8864_rx_init(hw);
-	if (rc) {
-		wiphy_err(hw->wiphy, "%s: fail to initialize RX\n", PCIE_DRV_NAME);
-		goto err_mwl_rx_init;
-	}
+	rc = pcie_rx_init(hw);
+	if (rc)
+		goto err_tx;
 
-	/* get and prepare HW specifications */
-	get_hw_spec = mwl_fwcmd_get_hw_specs(hw);
-	if (!get_hw_spec) {
-		wiphy_err(hw->wiphy, "%s: fail to get HW specifications\n", PCIE_DRV_NAME);
-		rc = -EIO;
-		goto err_get_hw_specs;
-	}
-	ether_addr_copy(&priv->hw_data.mac_addr[0], get_hw_spec->permanent_addr);
-	pcie_priv->desc_data[0].wcb_base = le32_to_cpu(get_hw_spec->wcb_base0) & 0x0000ffff;
+	rc = pcie_get_hw_spec(hw, true);
+	if (rc)
+		goto err_rx;
 
-	for (i = 1; i < SYSADPT_TOTAL_TX_QUEUES; i++)
-		pcie_priv->desc_data[i].wcb_base = le32_to_cpu(get_hw_spec->wcb_base[i - 1]) & 0x0000ffff;
-
-	pcie_priv->desc_data[0].rx_desc_read = le32_to_cpu(get_hw_spec->rxpd_rd_ptr) & 0x0000ffff;
-	pcie_priv->desc_data[0].rx_desc_write = le32_to_cpu(get_hw_spec->rxpd_wr_ptr) & 0x0000ffff;
-	priv->hw_data.fw_release_num = le32_to_cpu(get_hw_spec->fw_release_num);
-	priv->hw_data.hw_version = get_hw_spec->version;
-	writel(pcie_priv->desc_data[0].pphys_tx_ring, pcie_priv->iobase0 + pcie_priv->desc_data[0].wcb_base);
-	for (i = 1; i < SYSADPT_TOTAL_TX_QUEUES; i++)
-		writel(pcie_priv->desc_data[i].pphys_tx_ring, pcie_priv->iobase0 + pcie_priv->desc_data[i].wcb_base);
-	writel(pcie_priv->desc_data[0].pphys_rx_ring, pcie_priv->iobase0 + pcie_priv->desc_data[0].rx_desc_read);
-	writel(pcie_priv->desc_data[0].pphys_rx_ring, pcie_priv->iobase0 + pcie_priv->desc_data[0].rx_desc_write);
-
-	/* prepare and set HW specifications */
-	memset(&set_hw_spec, 0, sizeof(set_hw_spec));
-	set_hw_spec.wcb_base[0] =
-		cpu_to_le32(pcie_priv->desc_data[0].pphys_tx_ring);
-	for (i = 1; i < SYSADPT_TOTAL_TX_QUEUES; i++)
-		set_hw_spec.wcb_base[i] = cpu_to_le32(
-			pcie_priv->desc_data[i].pphys_tx_ring);
-	set_hw_spec.features |= HW_SET_PARMS_FEATURES_HOST_PROBE_RESP;
-	set_hw_spec.features |= cpu_to_le32(priv->feature);
-	set_hw_spec.tx_wcb_num_per_queue =
-			cpu_to_le32(PCIE_MAX_NUM_TX_DESC);
+	for (i = 0; i < SYSADPT_TOTAL_TX_QUEUES; i++)
+		set_hw_spec.wcb_base[i] =
+			cpu_to_le32(pcie_priv->desc_data[i].pphys_tx_ring);
+	set_hw_spec.features = cpu_to_le32(HW_SET_PARMS_FEATURES_HOST_PROBE_RESP);
+	set_hw_spec.tx_wcb_num_per_queue = cpu_to_le32(PCIE_MAX_NUM_TX_DESC);
 	set_hw_spec.num_tx_queues = cpu_to_le32(PCIE_NUM_OF_DESC_DATA);
 	set_hw_spec.total_rx_wcb = cpu_to_le32(PCIE_MAX_NUM_RX_DESC);
 	set_hw_spec.rxpd_wr_ptr =
@@ -388,26 +335,17 @@ static int pcie_init_8864(struct ieee80211_hw *hw)
 	if (rc) {
 		wiphy_err(hw->wiphy, "%s: fail to set HW specifications\n",
 			  PCIE_DRV_NAME);
-		goto err_set_hw_specs;
+		goto err_rx;
 	}
 
-	return rc;
+	return 0;
 
-err_set_hw_specs:
-err_get_hw_specs:
-
-	pcie_8864_rx_deinit(hw);
-
-err_mwl_rx_init:
-
+err_rx:
+	pcie_rx_deinit(hw);
+err_tx:
 	pcie_8864_tx_deinit(hw);
-
-err_mwl_tx_init:
-	netif_napi_del(&pcie_priv->napi);
-	free_netdev(pcie_priv->napi_dev);
-
-	wiphy_err(hw->wiphy, "%s: init fail\n", PCIE_DRV_NAME);
-
+err_napi:
+	pcie_deinit_napi(pcie_priv);
 	return rc;
 }
 
@@ -416,13 +354,15 @@ static void pcie_deinit_8997(struct ieee80211_hw *hw)
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 
-	pcie_8997_rx_deinit(hw);
-	pcie_8997_tx_deinit(hw);
-	tasklet_kill(&pcie_priv->tx_done_task);
-	tasklet_kill(&pcie_priv->tx_task);
-	netif_napi_del(&pcie_priv->napi);
-	free_netdev(pcie_priv->napi_dev);
+	/* Stop the firmware before freeing the buffers it may still use. */
 	pcie_reset(hw);
+
+	disable_work_sync(&pcie_priv->tx_done_work);
+	disable_work_sync(&pcie_priv->tx_work);
+
+	pcie_rx_deinit(hw);
+	pcie_8997_tx_deinit(hw);
+	pcie_deinit_napi(pcie_priv);
 }
 
 static void pcie_deinit_8864(struct ieee80211_hw *hw)
@@ -430,31 +370,29 @@ static void pcie_deinit_8864(struct ieee80211_hw *hw)
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 
-	pcie_8864_rx_deinit(hw);
-	pcie_8864_tx_deinit(hw);
-	tasklet_kill(&pcie_priv->tx_done_task);
-	tasklet_kill(&pcie_priv->tx_task);
-	netif_napi_del(&pcie_priv->napi);
-	free_netdev(pcie_priv->napi_dev);
+	/* Stop the firmware before freeing the buffers it may still use. */
 	pcie_reset(hw);
+
+	disable_work_sync(&pcie_priv->tx_done_work);
+	disable_work_sync(&pcie_priv->tx_work);
+
+	pcie_rx_deinit(hw);
+	pcie_8864_tx_deinit(hw);
+	pcie_deinit_napi(pcie_priv);
 }
 
-static int pcie_get_info(struct ieee80211_hw *hw, char *buf, size_t size)
+static void pcie_get_info(struct ieee80211_hw *hw, struct seq_file *s)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
-	char *p = buf;
-	int len = 0;
 
-	len += scnprintf(p + len, size - len, "iobase0: %p\n",
-			 pcie_priv->iobase0);
-	len += scnprintf(p + len, size - len, "iobase1: %p\n",
-			 pcie_priv->iobase1);
-	len += scnprintf(p + len, size - len,
-			 "tx limit: %d\n", pcie_priv->txq_limit);
-	len += scnprintf(p + len, size - len,
-			 "rx limit: %d\n", pcie_priv->recv_limit);
-	return len;
+	seq_printf(s, "iobase0: %p\n",
+		   pcie_priv->iobase0);
+	seq_printf(s, "iobase1: %p\n",
+		   pcie_priv->iobase1);
+	if (pcie_priv->txq_limit)
+		seq_printf(s, "tx limit: %u\n", pcie_priv->txq_limit);
+	seq_printf(s, "rx limit: %d\n", pcie_priv->recv_limit);
 }
 
 static void pcie_enable_data_tasks(struct ieee80211_hw *hw)
@@ -462,9 +400,13 @@ static void pcie_enable_data_tasks(struct ieee80211_hw *hw)
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 
-	tasklet_enable(&pcie_priv->tx_task);
-	tasklet_enable(&pcie_priv->tx_done_task);
+	enable_work(&pcie_priv->tx_done_work);
+	enable_work(&pcie_priv->tx_work);
 	napi_enable(&pcie_priv->napi);
+	/* A disabled work item is not queued, unlike a disabled tasklet
+	 * that runs once enabled, so look at the queues once now.
+	 */
+	pcie_schedule_tx(pcie_priv);
 }
 
 static void pcie_disable_data_tasks(struct ieee80211_hw *hw)
@@ -472,17 +414,36 @@ static void pcie_disable_data_tasks(struct ieee80211_hw *hw)
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 
-	tasklet_disable(&pcie_priv->tx_task);
-	tasklet_disable(&pcie_priv->tx_done_task);
+	disable_work_sync(&pcie_priv->tx_work);
+	disable_work_sync(&pcie_priv->tx_done_work);
 	napi_synchronize(&pcie_priv->napi);
 	napi_disable(&pcie_priv->napi);
+}
+
+/* the counts of a command code, a new entry on its first use (NULL when the table is full) */
+static struct mwl_hc_stat *pcie_hc_stat(struct mwl_priv *priv, u16 cmd)
+{
+	int i;
+
+	for (i = 0; i < MWL_HC_STATS_MAX; i++) {
+		struct mwl_hc_stat *st = &priv->hc_stats[i];
+
+		if (st->code == cmd)
+			return st;
+		if (!st->code) {		/* code 0 is never sent */
+			st->code = cmd;
+			return st;
+		}
+	}
+	return NULL;
 }
 
 static int pcie_exec_cmd(struct ieee80211_hw *hw, unsigned short cmd)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
-	bool busy = false;
+	struct mwl_hc_stat *st = pcie_hc_stat(priv, cmd);
+	int rc;
 
 	might_sleep();
 
@@ -492,37 +453,48 @@ static int pcie_exec_cmd(struct ieee80211_hw *hw, unsigned short cmd)
 		return -EIO;
 	}
 
-	if (!priv->in_send_cmd && !priv->rmmod) {
-		priv->in_send_cmd = true;
-		if (priv->dump_hostcmd)
-			wiphy_debug(priv->hw->wiphy, "send cmd 0x%04x=%s\n",
-				    cmd, mwl_fwcmd_get_cmd_string(cmd));
-		pcie_send_cmd(pcie_priv);
-		if (pcie_wait_complete(priv, 0x8000 | cmd)) {
-			priv->in_send_cmd = false;
-			if (++priv->cmd_timeouts == FW_CMD_HUNG_COUNT)
-				wiphy_err(hw->wiphy,
-					  "firmware stopped responding\n");
-			if (priv->heartbeat)
-				vendor_cmd_basic_event(
-					hw->wiphy,
-					MWL_VENDOR_EVENT_CMD_TIMEOUT);
-			return -EIO;
-		}
-	} else {
-		wiphy_warn(priv->hw->wiphy,
-			   "previous command is running or module removed\n");
-		busy = true;
+	if (priv->rmmod)
+		return -ENODEV;
+
+	if (priv->in_send_cmd) {
+		wiphy_warn(priv->hw->wiphy, "previous command is running\n");
+		if (st)
+			st->busy++;
+		return -EBUSY;
 	}
 
-	if (!busy) {
-		priv->in_send_cmd = false;
+	priv->in_send_cmd = true;
+	if (priv->dump_hostcmd)
+		wiphy_debug(priv->hw->wiphy, "send cmd 0x%04x=%s\n",
+			    cmd, mwl_fwcmd_get_cmd_string(cmd));
+	pcie_send_cmd(pcie_priv);
+	if (st)
+		st->sent++;
+	rc = pcie_wait_complete(priv, 0x8000 | cmd);
+	priv->in_send_cmd = false;
+	if (st) {
+		struct hostcmd_header *hdr = priv->pcmd_buf;
+
+		if (rc == -EIO) {
+			st->timeout++;
+		} else if (hdr->result) {
+			st->err++;
+			st->last_err = le16_to_cpu(hdr->result);
+		} else {
+			st->ok++;
+		}
+	}
+	if (rc == -EIO) {
+		if (++priv->cmd_timeouts == FW_CMD_HUNG_COUNT)
+			wiphy_err(hw->wiphy,
+				  "firmware stopped responding\n");
+	} else if (!rc) {
 		if (priv->cmd_timeouts >= FW_CMD_HUNG_COUNT)
 			wiphy_info(hw->wiphy, "firmware responds again\n");
 		priv->cmd_timeouts = 0;
 	}
 
-	return 0;
+	return rc;
 }
 
 static int pcie_get_irq_num(struct ieee80211_hw *hw)
@@ -533,7 +505,8 @@ static int pcie_get_irq_num(struct ieee80211_hw *hw)
 	return pcie_priv->pdev->irq;
 }
 
-static irqreturn_t pcie_isr_8864(struct ieee80211_hw *hw)
+/* 88W8864 and 88W8997 */
+static irqreturn_t pcie_isr(struct ieee80211_hw *hw)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
@@ -552,7 +525,7 @@ static irqreturn_t pcie_isr_8864(struct ieee80211_hw *hw)
 
 		if (int_status & MACREG_A2HRIC_BIT_TX_DONE) {
 			priv->hif.ops->irq_disable(hw);
-			tasklet_schedule(&pcie_priv->tx_done_task);
+			queue_work(system_bh_wq, &pcie_priv->tx_done_work);
 		}
 
 		if (int_status & MACREG_A2HRIC_BIT_RX_RDY) {
@@ -560,49 +533,8 @@ static irqreturn_t pcie_isr_8864(struct ieee80211_hw *hw)
 			napi_schedule(&pcie_priv->napi);
 		}
 
-		if (int_status & MACREG_A2HRIC_BIT_RADAR_DETECT) {
-			wiphy_info(hw->wiphy, "radar detected by firmware\n");
-			ieee80211_radar_detected(hw, NULL);
-		}
-
-		if (int_status & MACREG_A2HRIC_BIT_CHAN_SWITCH)
-			ieee80211_queue_work(hw, &priv->chnl_switch_handle);
-
-		if (int_status & MACREG_A2HRIC_BA_WATCHDOG)
-			ieee80211_queue_work(hw, &priv->watchdog_ba_handle);
-	}
-
-	return IRQ_HANDLED;
-}
-
-static irqreturn_t pcie_isr_8997(struct ieee80211_hw *hw)
-{
-	struct mwl_priv *priv = hw->priv;
-	struct pcie_priv *pcie_priv = priv->hif.priv;
-	u32 int_status;
-
-	int_status = readl(pcie_priv->iobase1 + MACREG_REG_A2H_INTERRUPT_CAUSE);
-
-	if (int_status == 0x00000000)
-		return IRQ_NONE;
-
-	if (int_status == 0xffffffff) {
-		wiphy_warn(hw->wiphy, "card unplugged?\n");
-	} else {
-		writel(~int_status,
-		       pcie_priv->iobase1 + MACREG_REG_A2H_INTERRUPT_CAUSE);
-
-		if (int_status & MACREG_A2HRIC_BIT_TX_DONE) {
-			priv->hif.ops->irq_disable(hw);
-			tasklet_schedule(&pcie_priv->tx_done_task);
-		}
-
-		if (int_status & MACREG_A2HRIC_BIT_RX_RDY) {
-			priv->hif.ops->irq_disable(hw);
-			napi_schedule(&pcie_priv->napi);
-		}
-
-		if (int_status & MACREG_A2HRIC_BIT_RADAR_DETECT) {
+		if ((int_status & MACREG_A2HRIC_BIT_RADAR_DETECT) &&
+		    hw->conf.radar_enabled) {
 			wiphy_info(hw->wiphy, "radar detected by firmware\n");
 			ieee80211_radar_detected(hw, NULL);
 		}
@@ -643,16 +575,22 @@ static void pcie_irq_disable(struct ieee80211_hw *hw)
 static void pcie_timer_routine(struct ieee80211_hw *hw)
 {
 	struct mwl_priv *priv = hw->priv;
+	struct pcie_priv *pcie_priv = priv->hif.priv;
 	struct mwl_ampdu_stream *stream;
 	struct mwl_sta *sta_info;
 	struct mwl_tx_info *tx_stats;
 	u8 i;
 
+	if (READ_ONCE(pcie_priv->tx_waits)) {
+		WRITE_ONCE(pcie_priv->tx_waits, false);
+		pcie_schedule_tx(pcie_priv);
+	}
+
 	if (jiffies - priv->jiffies_ampdu < CHECK_BA_TRAFFIC_TIME)
 		return;
 	priv->jiffies_ampdu = jiffies;
 
-	spin_lock_bh(&priv->stream_lock);
+	guard(spinlock_bh)(&priv->stream_lock);
 	for (i = 0; i < priv->ampdu_num; i++) {
 		stream = &priv->ampdu[i];
 
@@ -676,30 +614,30 @@ static void pcie_timer_routine(struct ieee80211_hw *hw)
 			}
 		}
 	}
-	spin_unlock_bh(&priv->stream_lock);
 }
 
 static void pcie_8997_tx_return_pkts(struct ieee80211_hw *hw)
 {
-	pcie_8997_tx_done((unsigned long)hw);
+	struct mwl_priv *priv = hw->priv;
+	struct pcie_priv *pcie_priv = priv->hif.priv;
+	int num;
+
+	pcie_8997_tx_done(hw);
+
+	for (num = 0; num < PCIE_NUM_OF_DESC_DATA; num++)
+		ieee80211_purge_tx_queue(hw, &pcie_priv->txq[num]);
 }
 
 static void pcie_8864_tx_return_pkts(struct ieee80211_hw *hw)
 {
-	pcie_8864_tx_done((unsigned long)hw);
-}
-
-static struct device_node *pcie_get_device_node(struct ieee80211_hw *hw)
-{
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
-	struct device_node *dev_node;
+	int num;
 
-	dev_node = pci_bus_to_OF_node(pcie_priv->pdev->bus);
-	if (dev_node)
-		wiphy_info(priv->hw->wiphy, "device node: %s\n", dev_node->full_name);
+	pcie_8864_tx_done(hw);
 
-	return dev_node;
+	for (num = 0; num < PCIE_NUM_OF_DESC_DATA; num++)
+		ieee80211_purge_tx_queue(hw, &pcie_priv->txq[num]);
 }
 
 static void pcie_get_survey(struct ieee80211_hw *hw,
@@ -741,66 +679,6 @@ static void pcie_get_survey(struct ieee80211_hw *hw,
 	survey_info->noise = priv->noise;
 }
 
-static int pcie_reg_access(struct ieee80211_hw *hw, bool write)
-{
-	struct mwl_priv *priv = hw->priv;
-	struct pcie_priv *pcie_priv = priv->hif.priv;
-	u8 set;
-	u32 *addr_val;
-	int ret = 0;
-
-	set = write ? WL_SET : WL_GET;
-
-	switch (priv->reg_type) {
-	case MWL_ACCESS_RF:
-		ret = mwl_fwcmd_reg_rf(hw, set, priv->reg_offset,
-				       &priv->reg_value);
-		break;
-	case MWL_ACCESS_BBP:
-		ret = mwl_fwcmd_reg_bb(hw, set, priv->reg_offset,
-				       &priv->reg_value);
-		break;
-	case MWL_ACCESS_CAU:
-		ret = mwl_fwcmd_reg_cau(hw, set, priv->reg_offset,
-					&priv->reg_value);
-		break;
-	case MWL_ACCESS_ADDR0:
-		if (set == WL_GET)
-			priv->reg_value =
-				readl(pcie_priv->iobase0 + priv->reg_offset);
-		else
-			writel(priv->reg_value,
-			       pcie_priv->iobase0 + priv->reg_offset);
-		break;
-	case MWL_ACCESS_ADDR1:
-		if (set == WL_GET)
-			priv->reg_value =
-				readl(pcie_priv->iobase1 + priv->reg_offset);
-		else
-			writel(priv->reg_value,
-			       pcie_priv->iobase1 + priv->reg_offset);
-		break;
-	case MWL_ACCESS_ADDR:
-		addr_val = kzalloc(64 * sizeof(u32), GFP_KERNEL);
-		if (addr_val) {
-			addr_val[0] = priv->reg_value;
-			ret = mwl_fwcmd_get_addr_value(hw, priv->reg_offset,
-						       4, addr_val, set);
-			if ((!ret) && (set == WL_GET))
-				priv->reg_value = addr_val[0];
-			kfree(addr_val);
-		} else {
-			ret = -ENOMEM;
-		}
-		break;
-	default:
-		ret = -EINVAL;
-		break;
-	}
-
-	return ret;
-}
-
 static struct mwl_hif_ops pcie_hif_ops_8997 = {
 	.driver_name           = PCIE_DRV_NAME,
 	.driver_version        = PCIE_DRV_VERSION,
@@ -814,7 +692,7 @@ static struct mwl_hif_ops pcie_hif_ops_8997 = {
 	.disable_data_tasks    = pcie_disable_data_tasks,
 	.exec_cmd              = pcie_exec_cmd,
 	.get_irq_num           = pcie_get_irq_num,
-	.irq_handler           = pcie_isr_8997,
+	.irq_handler           = pcie_isr,
 	.irq_enable            = pcie_irq_enable,
 	.irq_disable           = pcie_irq_disable,
 	.download_firmware     = pcie_download_firmware,
@@ -825,9 +703,7 @@ static struct mwl_hif_ops pcie_hif_ops_8997 = {
 	.tx_del_ampdu_pkts     = pcie_8997_tx_del_ampdu_pkts,
 	.tx_del_sta_amsdu_pkts = pcie_8997_tx_del_sta_amsdu_pkts,
 	.tx_return_pkts        = pcie_8997_tx_return_pkts,
-	.get_device_node       = pcie_get_device_node,
 	.get_survey            = pcie_get_survey,
-	.reg_access            = pcie_reg_access,
 };
 
 static struct mwl_hif_ops pcie_hif_ops_8864 = {
@@ -843,110 +719,95 @@ static struct mwl_hif_ops pcie_hif_ops_8864 = {
 	.disable_data_tasks    = pcie_disable_data_tasks,
 	.exec_cmd              = pcie_exec_cmd,
 	.get_irq_num           = pcie_get_irq_num,
-	.irq_handler           = pcie_isr_8864,
+	.irq_handler           = pcie_isr,
 	.irq_enable            = pcie_irq_enable,
 	.irq_disable           = pcie_irq_disable,
 	.download_firmware     = pcie_download_firmware,
 	.timer_routine         = pcie_timer_routine,
 	.tx_xmit               = pcie_8864_tx_xmit,
+	.wake_tx_queue         = pcie_8864_wake_tx_queue,
 	.tx_del_pkts_via_vif   = pcie_8864_tx_del_pkts_via_vif,
 	.tx_del_pkts_via_sta   = pcie_8864_tx_del_pkts_via_sta,
 	.tx_del_ampdu_pkts     = pcie_8864_tx_del_ampdu_pkts,
 	.tx_del_sta_amsdu_pkts = pcie_8864_tx_del_sta_amsdu_pkts,
 	.tx_return_pkts        = pcie_8864_tx_return_pkts,
-	.get_device_node       = pcie_get_device_node,
 	.get_survey            = pcie_get_survey,
-	.reg_access            = pcie_reg_access,
 };
+
+static enum hrtimer_restart pcie_tx_poll_timer_ndp(struct hrtimer *timer)
+{
+	struct pcie_priv *pcie_priv = container_of(timer, struct pcie_priv,
+						   tx_poll_timer);
+
+	/* The NAPI poll reaps the TX done ring. */
+	napi_schedule(&pcie_priv->napi);
+	return HRTIMER_NORESTART;
+}
 
 static int pcie_init_ndp(struct ieee80211_hw *hw)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
-	const struct hostcmd_get_hw_spec *get_hw_spec;
-	struct hostcmd_set_hw_spec set_hw_spec;
+	struct pcie_desc_data_ndp *desc = &pcie_priv->desc_data_ndp;
+	struct hostcmd_get_hw_spec get_hw_spec;
+	struct hostcmd_set_hw_spec set_hw_spec = {};
 	int rc;
 
-	spin_lock_init(&pcie_priv->int_mask_lock);
-	tasklet_init(&pcie_priv->tx_task,
-		     (void *)pcie_tx_skbs_ndp, (unsigned long)hw);
-	tasklet_disable(&pcie_priv->tx_task);
-	spin_lock_init(&pcie_priv->tx_desc_lock);
-	tasklet_init(&pcie_priv->rx_task,
-		     (void *)pcie_rx_recv_ndp, (unsigned long)hw);
-	tasklet_disable(&pcie_priv->rx_task);
-	pcie_priv->txq_limit = TX_QUEUE_LIMIT;
-	pcie_priv->txq_wake_threshold = TX_WAKE_Q_THRESHOLD;
-	pcie_priv->is_tx_schedule = false;
-	pcie_priv->recv_limit = MAX_NUM_RX_DESC;
-	pcie_priv->is_rx_schedule = false;
+	/* The TX work stays disabled until the radio is started. */
+	INIT_WORK(&pcie_priv->tx_work, pcie_tx_skbs_ndp);
+	disable_work(&pcie_priv->tx_work);
+	hrtimer_setup(&pcie_priv->tx_poll_timer, pcie_tx_poll_timer_ndp,
+		      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	pcie_priv->tx_poll_us = TX_POLL_US;
+	rc = pcie_init_napi(pcie_priv, pcie_rx_poll_ndp);
+	if (rc)
+		return rc;
 
 	rc = pcie_tx_init_ndp(hw);
-	if (rc) {
-		wiphy_err(hw->wiphy, "%s: fail to initialize TX\n",
-			  PCIE_DRV_NAME);
-		goto err_mwl_tx_init;
-	}
+	if (rc)
+		goto err_napi;
 
 	rc = pcie_rx_init_ndp(hw);
-	if (rc) {
-		wiphy_err(hw->wiphy, "%s: fail to initialize RX\n",
-			  PCIE_DRV_NAME);
-		goto err_mwl_rx_init;
-	}
+	if (rc)
+		goto err_tx;
 
-	/* get and prepare HW specifications */
-	get_hw_spec = mwl_fwcmd_get_hw_specs(hw);
-	if (!get_hw_spec) {
-		wiphy_err(hw->wiphy, "%s: fail to get HW specifications\n",
-			  PCIE_DRV_NAME);
+	if (mwl_fwcmd_get_hw_specs(hw, &get_hw_spec)) {
 		rc = -EIO;
-		goto err_get_hw_specs;
+		goto err_rx;
 	}
-	ether_addr_copy(&priv->hw_data.mac_addr[0],
-			get_hw_spec->permanent_addr);
-	priv->hw_data.fw_release_num = le32_to_cpu(get_hw_spec->fw_release_num);
-	priv->hw_data.hw_version = get_hw_spec->version;
+	ether_addr_copy(&priv->hw_data.mac_addr[0], get_hw_spec.permanent_addr);
+	priv->hw_data.fw_release_num = le32_to_cpu(get_hw_spec.fw_release_num);
+	priv->hw_data.hw_version = get_hw_spec.version;
+	pcie_priv->txs_fw = mwl_sc4_txs(priv);
+	if (pcie_priv->txs_fw) {
+		/* The interrupts are enough; the heartbeat needs a timer. */
+		pcie_priv->tx_poll_us = 0;
+		priv->timer_period = HZ;
+	}
+	pcie_priv->tx_inflight_max = mwl_sc4_short_ampdu(priv) ?
+		TX_INFLIGHT_MAX : TX_INFLIGHT_MAX_STOCK;
 
-	/* prepare and set HW specifications */
-	memset(&set_hw_spec, 0, sizeof(set_hw_spec));
-	set_hw_spec.wcb_base[0] =
-		cpu_to_le32(pcie_priv->desc_data_ndp.pphys_tx_ring);
-	set_hw_spec.wcb_base[1] =
-		cpu_to_le32(pcie_priv->desc_data_ndp.pphys_tx_ring_done);
-	set_hw_spec.wcb_base[2] =
-		cpu_to_le32(pcie_priv->desc_data_ndp.pphys_rx_ring);
-	set_hw_spec.wcb_base[3] =
-		cpu_to_le32(pcie_priv->desc_data_ndp.pphys_rx_ring_done);
-	set_hw_spec.acnt_base_addr =
-		cpu_to_le32(pcie_priv->desc_data_ndp.pphys_acnt_ring);
-	set_hw_spec.acnt_buf_size =
-		cpu_to_le32(pcie_priv->desc_data_ndp.acnt_ring_size);
-	set_hw_spec.features |=
-		cpu_to_le32(priv->feature);
-
+	set_hw_spec.wcb_base[0] = cpu_to_le32(desc->pphys_tx_ring);
+	set_hw_spec.wcb_base[1] = cpu_to_le32(desc->pphys_tx_ring_done);
+	set_hw_spec.wcb_base[2] = cpu_to_le32(desc->pphys_rx_ring);
+	set_hw_spec.wcb_base[3] = cpu_to_le32(desc->pphys_rx_ring_done);
+	set_hw_spec.acnt_base_addr = cpu_to_le32(desc->pphys_acnt_ring);
+	set_hw_spec.acnt_buf_size = cpu_to_le32(desc->acnt_ring_size);
 	rc = mwl_fwcmd_set_hw_specs(hw, &set_hw_spec);
 	if (rc) {
 		wiphy_err(hw->wiphy, "%s: fail to set HW specifications\n",
 			  PCIE_DRV_NAME);
-		goto err_set_hw_specs;
+		goto err_rx;
 	}
 
-	return rc;
+	return 0;
 
-err_set_hw_specs:
-err_get_hw_specs:
-
+err_rx:
 	pcie_rx_deinit_ndp(hw);
-
-err_mwl_rx_init:
-
+err_tx:
 	pcie_tx_deinit_ndp(hw);
-
-err_mwl_tx_init:
-
-	wiphy_err(hw->wiphy, "%s: init fail\n", PCIE_DRV_NAME);
-
+err_napi:
+	pcie_deinit_napi(pcie_priv);
 	return rc;
 }
 
@@ -955,105 +816,94 @@ static void pcie_deinit_ndp(struct ieee80211_hw *hw)
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 
+	/* Stop the firmware before freeing the buffers it may still use. */
+	pcie_reset(hw);
+
+	disable_work_sync(&pcie_priv->tx_work);
+	hrtimer_cancel(&pcie_priv->tx_poll_timer);
+
 	pcie_rx_deinit_ndp(hw);
 	pcie_tx_deinit_ndp(hw);
-	tasklet_kill(&pcie_priv->rx_task);
-	tasklet_kill(&pcie_priv->tx_task);
-	pcie_reset(hw);
+	pcie_deinit_napi(pcie_priv);
 }
 
-static int pcie_get_info_ndp(struct ieee80211_hw *hw, char *buf, size_t size)
+static void pcie_get_info_ndp(struct ieee80211_hw *hw, struct seq_file *s)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
-	char *p = buf;
-	int len = 0;
 
-	len += scnprintf(p + len, size - len, "iobase0: %p\n",
-			 pcie_priv->iobase0);
-	len += scnprintf(p + len, size - len, "iobase1: %p\n",
-			 pcie_priv->iobase1);
-	len += scnprintf(p + len, size - len,
-			 "tx limit: %d\n", pcie_priv->txq_limit);
-	len += scnprintf(p + len, size - len,
-			 "rx limit: %d\n", pcie_priv->recv_limit);
-	return len;
+	seq_printf(s, "iobase0: %p\n",
+		   pcie_priv->iobase0);
+	seq_printf(s, "iobase1: %p\n",
+		   pcie_priv->iobase1);
+	seq_printf(s, "tx inflight max: %u\n", pcie_priv->tx_inflight_max);
 }
 
-static int pcie_get_tx_status_ndp(struct ieee80211_hw *hw, char *buf,
-				  size_t size)
+static void pcie_get_tx_status_ndp(struct ieee80211_hw *hw, struct seq_file *s)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
-	char *p = buf;
-	int len = 0;
 
-	len += scnprintf(p + len, size - len, "tx_done_cnt: %d\n",
-			 pcie_priv->tx_done_cnt);
-	len += scnprintf(p + len, size - len, "tx_desc_busy_cnt: %d\n",
-			 pcie_priv->desc_data_ndp.tx_desc_busy_cnt);
-	len += scnprintf(p + len, size - len, "tx_sent_head: %d\n",
-			 pcie_priv->desc_data_ndp.tx_sent_head);
-	len += scnprintf(p + len, size - len, "tx_sent_tail: %d\n",
-			 pcie_priv->desc_data_ndp.tx_sent_tail);
-	len += scnprintf(p + len, size - len, "tx_done_head: %d\n",
-			 readl(pcie_priv->iobase1 + MACREG_REG_TXDONEHEAD));
-	len += scnprintf(p + len, size - len, "tx_done_tail: %d\n",
-			 pcie_priv->desc_data_ndp.tx_done_tail);
-	len += scnprintf(p + len, size - len, "tx_vbuflist_idx: %d\n",
-			 pcie_priv->desc_data_ndp.tx_vbuflist_idx);
-	return len;
+	seq_printf(s, "tx_done_cnt: %d\n",
+		   pcie_priv->tx_done_cnt);
+	seq_printf(s, "tx_desc_busy_cnt: %d\n",
+		   pcie_priv->desc_data_ndp.tx_desc_busy_cnt);
+	seq_printf(s, "txq_len: %u %u %u %u\n",
+		   skb_queue_len(&pcie_priv->txq[0]),
+		   skb_queue_len(&pcie_priv->txq[1]),
+		   skb_queue_len(&pcie_priv->txq[2]),
+		   skb_queue_len(&pcie_priv->txq[3]));
+	seq_printf(s, "tx_sent_head: %d\n",
+		   pcie_priv->desc_data_ndp.tx_sent_head);
+	seq_printf(s, "tx_sent_tail: %d\n",
+		   pcie_priv->desc_data_ndp.tx_sent_tail);
+	seq_printf(s, "tx_done_head: %d\n",
+		   readl(pcie_priv->iobase1 + MACREG_REG_TXDONEHEAD));
+	seq_printf(s, "tx_done_tail: %d\n",
+		   pcie_priv->desc_data_ndp.tx_done_tail);
+	seq_printf(s, "tx_vbuflist_idx: %d\n",
+		   pcie_priv->desc_data_ndp.tx_vbuflist_idx);
 }
 
-static int pcie_get_rx_status_ndp(struct ieee80211_hw *hw, char *buf,
-				  size_t size)
+static void pcie_get_rx_status_ndp(struct ieee80211_hw *hw, struct seq_file *s)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
-	char *p = buf;
-	int len = 0;
 
-	len += scnprintf(p + len, size - len, "rx_done_head: %d\n",
-			 readl(pcie_priv->iobase1 + MACREG_REG_RXDONEHEAD));
-	len += scnprintf(p + len, size - len, "rx_done_tail: %d\n",
-			 readl(pcie_priv->iobase1 + MACREG_REG_RXDONETAIL));
-	len += scnprintf(p + len, size - len, "rx_desc_head: %d\n",
-			 readl(pcie_priv->iobase1 + MACREG_REG_RXDESCHEAD));
-	len += scnprintf(p + len, size - len, "rx_skb_trace: %d\n",
-			 skb_queue_len(&pcie_priv->rx_skb_trace));
-	len += scnprintf(p + len, size - len, "rx_skb_unlink_err: %d\n",
-			 pcie_priv->rx_skb_unlink_err);
-	len += scnprintf(p + len, size - len, "signature_err: %d\n",
-			 pcie_priv->signature_err);
-	len += scnprintf(p + len, size - len, "recheck_rxringdone: %d\n",
-			 pcie_priv->recheck_rxringdone);
-	len += scnprintf(p + len, size - len, "fast_data_cnt: %d\n",
-			 pcie_priv->rx_cnts.fast_data_cnt);
-	len += scnprintf(p + len, size - len, "fast_bad_amsdu_cnt: %d\n",
-			 pcie_priv->rx_cnts.fast_bad_amsdu_cnt);
-	len += scnprintf(p + len, size - len, "slow_noqueue_cnt: %d\n",
-			 pcie_priv->rx_cnts.slow_noqueue_cnt);
-	len += scnprintf(p + len, size - len, "slow_norun_cnt: %d\n",
-			 pcie_priv->rx_cnts.slow_norun_cnt);
-	len += scnprintf(p + len, size - len, "slow_mcast_cnt: %d\n",
-			 pcie_priv->rx_cnts.slow_mcast_cnt);
-	len += scnprintf(p + len, size - len, "slow_bad_sta_cnt: %d\n",
-			 pcie_priv->rx_cnts.slow_bad_sta_cnt);
-	len += scnprintf(p + len, size - len, "slow_bad_mic_cnt: %d\n",
-			 pcie_priv->rx_cnts.slow_bad_mic_cnt);
-	len += scnprintf(p + len, size - len, "slow_bad_pn_cnt: %d\n",
-			 pcie_priv->rx_cnts.slow_bad_pn_cnt);
-	len += scnprintf(p + len, size - len, "slow_mgmt_cnt: %d\n",
-			 pcie_priv->rx_cnts.slow_mgmt_cnt);
-	len += scnprintf(p + len, size - len, "slow_promisc_cnt: %d\n",
-			 pcie_priv->rx_cnts.slow_promisc_cnt);
-	len += scnprintf(p + len, size - len, "drop_cnt: %d\n",
-			 pcie_priv->rx_cnts.drop_cnt);
-	len += scnprintf(p + len, size - len, "offch_promisc_cnt: %d\n",
-			 pcie_priv->rx_cnts.offch_promisc_cnt);
-	len += scnprintf(p + len, size - len, "mu_pkt_cnt: %d\n",
-			 pcie_priv->rx_cnts.mu_pkt_cnt);
-	return len;
+	seq_printf(s, "rx_done_head: %d\n",
+		   readl(pcie_priv->iobase1 + MACREG_REG_RXDONEHEAD));
+	seq_printf(s, "rx_done_tail: %d\n",
+		   readl(pcie_priv->iobase1 + MACREG_REG_RXDONETAIL));
+	seq_printf(s, "rx_desc_head: %d\n",
+		   readl(pcie_priv->iobase1 + MACREG_REG_RXDESCHEAD));
+	seq_printf(s, "recheck_rxringdone: %d\n",
+		   pcie_priv->recheck_rxringdone);
+	seq_printf(s, "fast_data_cnt: %d\n",
+		   pcie_priv->rx_cnts.fast_data_cnt);
+	seq_printf(s, "fast_bad_amsdu_cnt: %d\n",
+		   pcie_priv->rx_cnts.fast_bad_amsdu_cnt);
+	seq_printf(s, "slow_noqueue_cnt: %d\n",
+		   pcie_priv->rx_cnts.slow_noqueue_cnt);
+	seq_printf(s, "slow_norun_cnt: %d\n",
+		   pcie_priv->rx_cnts.slow_norun_cnt);
+	seq_printf(s, "slow_mcast_cnt: %d\n",
+		   pcie_priv->rx_cnts.slow_mcast_cnt);
+	seq_printf(s, "slow_bad_sta_cnt: %d\n",
+		   pcie_priv->rx_cnts.slow_bad_sta_cnt);
+	seq_printf(s, "slow_bad_mic_cnt: %d\n",
+		   pcie_priv->rx_cnts.slow_bad_mic_cnt);
+	seq_printf(s, "slow_bad_pn_cnt: %d\n",
+		   pcie_priv->rx_cnts.slow_bad_pn_cnt);
+	seq_printf(s, "slow_mgmt_cnt: %d\n",
+		   pcie_priv->rx_cnts.slow_mgmt_cnt);
+	seq_printf(s, "slow_promisc_cnt: %d\n",
+		   pcie_priv->rx_cnts.slow_promisc_cnt);
+	seq_printf(s, "drop_cnt: %d\n",
+		   pcie_priv->rx_cnts.drop_cnt);
+	seq_printf(s, "offch_promisc_cnt: %d\n",
+		   pcie_priv->rx_cnts.offch_promisc_cnt);
+	seq_printf(s, "mu_pkt_cnt: %d\n",
+		   pcie_priv->rx_cnts.mu_pkt_cnt);
 }
 
 static void pcie_enable_data_tasks_ndp(struct ieee80211_hw *hw)
@@ -1061,8 +911,12 @@ static void pcie_enable_data_tasks_ndp(struct ieee80211_hw *hw)
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 
-	tasklet_enable(&pcie_priv->tx_task);
-	tasklet_enable(&pcie_priv->rx_task);
+	enable_work(&pcie_priv->tx_work);
+	napi_enable(&pcie_priv->napi);
+	/* A disabled work item is not queued, unlike a disabled tasklet
+	 * that runs once enabled, so look at the queues once now.
+	 */
+	pcie_schedule_tx(pcie_priv);
 }
 
 static void pcie_disable_data_tasks_ndp(struct ieee80211_hw *hw)
@@ -1070,8 +924,10 @@ static void pcie_disable_data_tasks_ndp(struct ieee80211_hw *hw)
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 
-	tasklet_disable(&pcie_priv->tx_task);
-	tasklet_disable(&pcie_priv->rx_task);
+	disable_work_sync(&pcie_priv->tx_work);
+	hrtimer_cancel(&pcie_priv->tx_poll_timer);
+	napi_synchronize(&pcie_priv->napi);
+	napi_disable(&pcie_priv->napi);
 }
 
 static irqreturn_t pcie_isr_ndp(struct ieee80211_hw *hw)
@@ -1094,17 +950,15 @@ static irqreturn_t pcie_isr_ndp(struct ieee80211_hw *hw)
 		if (int_status & MACREG_A2HRIC_ACNT_HEAD_RDY)
 			ieee80211_queue_work(hw, &priv->account_handle);
 
-		if (int_status & MACREG_A2HRIC_RX_DONE_HEAD_RDY) {
-			if (!pcie_priv->is_rx_schedule) {
-				pcie_mask_int(pcie_priv,
-					      MACREG_A2HRIC_RX_DONE_HEAD_RDY,
-					      false);
-				tasklet_schedule(&pcie_priv->rx_task);
-				pcie_priv->is_rx_schedule = true;
-			}
+		if ((int_status & (MACREG_A2HRIC_RX_DONE_HEAD_RDY |
+				   MACREG_A2HRIC_TX_DONE_HEAD_RDY)) &&
+		    napi_schedule_prep(&pcie_priv->napi)) {
+			priv->hif.ops->irq_disable(hw);
+			__napi_schedule(&pcie_priv->napi);
 		}
 
-		if (int_status & MACREG_A2HRIC_NEWDP_DFS) {
+		if ((int_status & MACREG_A2HRIC_NEWDP_DFS) &&
+		    hw->conf.radar_enabled) {
 			wiphy_info(hw->wiphy, "radar detected by firmware\n");
 			ieee80211_radar_detected(hw, NULL);
 		}
@@ -1133,28 +987,35 @@ static void pcie_timer_routine_ndp(struct ieee80211_hw *hw)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
-	int num = SYSADPT_TX_WMM_QUEUES;
-	static int cnt;
 
-	if (!pcie_priv->is_tx_schedule) {
-		while (num--) {
-			if (skb_queue_len(&pcie_priv->txq[num]) > 0) {
-				tasklet_schedule(&pcie_priv->tx_task);
-				pcie_priv->is_tx_schedule = true;
-				break;
-			}
-		}
-	}
+	/* The interrupt of the TX done ring does all of this. */
+	if (pcie_priv->txs_fw)
+		return;
 
-	if ((++cnt * SYSADPT_TIMER_WAKEUP_TIME) >= CHECK_TX_DONE_TIME) {
+	if (pcie_tx_pending_ndp(pcie_priv))
+		pcie_schedule_tx(pcie_priv);
+
+	if ((++pcie_priv->tx_done_timer_cnt * SYSADPT_TIMER_WAKEUP_TIME) >=
+	    CHECK_TX_DONE_TIME) {
 		pcie_tx_done_ndp(hw);
-		cnt = 0;
+		pcie_tx_release_tcp_ndp(hw);
+		pcie_priv->tx_done_timer_cnt = 0;
 	}
 }
 
 static void pcie_tx_return_pkts_ndp(struct ieee80211_hw *hw)
 {
+	struct mwl_priv *priv = hw->priv;
+	struct pcie_priv *pcie_priv = priv->hif.priv;
+	int i;
+
 	pcie_tx_done_ndp(hw);
+
+	/* Frames the firmware still holds are returned as it completes
+	 * them, or on removal; only the queued ones can be dropped here.
+	 */
+	for (i = 0; i < SYSADPT_TX_WMM_QUEUES; i++)
+		ieee80211_purge_tx_queue(hw, &pcie_priv->txq[i]);
 }
 
 static void pcie_set_sta_id(struct ieee80211_hw *hw,
@@ -1182,12 +1043,24 @@ static void pcie_tx_account(struct mwl_priv *priv,
 	struct mwl_tx_hist *tx_hist;
 	struct mwl_tx_hist_data *tx_hist_data;
 
+	/* The airtime of the PPDU in us, for airtime fairness. The queue a
+	 * station's frames go out on ends in their TID.
+	 */
+	ieee80211_sta_register_airtime(mwl_sta_to_ieee80211(sta_info),
+				       le16_to_cpu(acnt_tx->qid) %
+				       SYSADPT_MAX_TID,
+				       le16_to_cpu(acnt_tx->air_time), 0);
+
 	rate_info = le32_to_cpu(acnt_tx->tx_info.rate_info);
 	tx_cnt = le32_to_cpu(acnt_tx->tx_cnt);
 	index = acnt_tx->rate_tbl_index;
 	type = acnt_tx->type;
 
-	if (!rate_info)
+	/* The rate of a station is the one of its data: the firmware sends
+	 * its block ack requests at a legacy rate.
+	 */
+	if (!rate_info ||
+	    !ieee80211_is_data_present(acnt_tx->hdr.wh.frame_control))
 		return;
 	sta_info->tx_rate_info = rate_info;
 
@@ -1199,13 +1072,10 @@ static void pcie_tx_account(struct mwl_priv *priv,
 	    (index != 0xFF))
 		return;
 
-	format = rate_info & MWL_TX_RATE_FORMAT_MASK;
-	bw = (rate_info & MWL_TX_RATE_BANDWIDTH_MASK) >>
-		MWL_TX_RATE_BANDWIDTH_SHIFT;
-	gi = (rate_info & MWL_TX_RATE_SHORTGI_MASK) >>
-		MWL_TX_RATE_SHORTGI_SHIFT;
-	mcs = (rate_info & MWL_TX_RATE_RATEIDMCS_MASK) >>
-		MWL_TX_RATE_RATEIDMCS_SHIFT;
+	format = FIELD_GET(MWL_TX_RATE_FORMAT_MASK, rate_info);
+	bw = FIELD_GET(MWL_TX_RATE_BANDWIDTH_MASK, rate_info);
+	gi = FIELD_GET(MWL_TX_RATE_SHORTGI_MASK, rate_info);
+	mcs = FIELD_GET(MWL_TX_RATE_RATEIDMCS_MASK, rate_info);
 
 	tx_hist->cur_rate_info[type] = rate_info;
 
@@ -1284,16 +1154,20 @@ static void pcie_rx_account(struct mwl_priv *priv,
 	u32 sig1, sig2, rate, param;
 	u16 format, nss, bw, gi, rate_mcs;
 
-	sig1 = (le32_to_cpu(acnt_rx->rx_info.ht_sig1) >>
-		RXINFO_HT_SIG1_SHIFT) & RXINFO_HT_SIG1_MASK;
-	sig2 = (le32_to_cpu(acnt_rx->rx_info.ht_sig2_rate) >>
-		RXINFO_HT_SIG2_SHIFT) & RXINFO_HT_SIG2_MASK;
-	rate = (le32_to_cpu(acnt_rx->rx_info.ht_sig2_rate) >>
-		RXINFO_RATE_SHIFT) & RXINFO_RATE_MASK;
-	param = (le32_to_cpu(acnt_rx->rx_info.param) >>
-		RXINFO_PARAM_SHIFT) & RXINFO_PARAM_MASK;
+	/* The header carries no QoS control, so the TID is unknown: count
+	 * the airtime as best effort, where most traffic is.
+	 */
+	ieee80211_sta_register_airtime(mwl_sta_to_ieee80211(sta_info), 0, 0,
+				       le16_to_cpu(acnt_rx->air_time));
 
-	format = (param >> 3) & 0x7;
+	sig1 = FIELD_GET(RXINFO_HT_SIG1, le32_to_cpu(acnt_rx->rx_info.ht_sig1));
+	sig2 = FIELD_GET(RXINFO_HT_SIG2,
+			 le32_to_cpu(acnt_rx->rx_info.ht_sig2_rate));
+	rate = FIELD_GET(RXINFO_RATE,
+			 le32_to_cpu(acnt_rx->rx_info.ht_sig2_rate));
+	param = FIELD_GET(RXINFO_PARAM, le32_to_cpu(acnt_rx->rx_info.param));
+
+	format = FIELD_GET(RXINFO_PARAM_FORMAT, param);
 	nss = 0;
 	bw = RX_RATE_INFO_HT20;
 	switch (format) {
@@ -1322,28 +1196,28 @@ static void pcie_rx_account(struct mwl_priv *priv,
 		/* MCS 16-31 are three and four streams, which the AP
 		 * receives too.
 		 */
-		bw = (sig1 >> 7) & 0x1;
-		gi = (sig2 >> 7) & 0x1;
-		rate_mcs = sig1 & 0x3F;
+		bw = FIELD_GET(HT_SIG1_CBW, sig1);
+		gi = FIELD_GET(HT_SIG2_SGI, sig2);
+		rate_mcs = FIELD_GET(HT_SIG1_MCS, sig1);
 		if (rate_mcs > 76)
 			return;
 		break;
 	case RX_RATE_INFO_FORMAT_11AC:
-		if (((sig2 >> 4) & 0xf) >= 10)
+		if (FIELD_GET(VHT_SIG2_MCS, sig2) >= 10)
 			return;
-		/* VHT-SIG-A1 B10-B12 hold the space-time streams minus one,
-		 * and STBC (B3) sends each spatial stream on two of them.
-		 * nss is kept as spatial streams minus one.
+		/* The field holds the space-time streams minus one, and STBC
+		 * sends each spatial stream on two of them. nss is kept as
+		 * spatial streams minus one.
 		 */
-		nss = (sig1 >> 10) & 0x7;
-		if (sig1 & BIT(3)) {
+		nss = FIELD_GET(VHT_SIG1_NSS, sig1);
+		if (sig1 & VHT_SIG1_STBC) {
 			if (!nss) /* STBC needs two */
 				return;
 			nss = (nss + 1) / 2 - 1;
 		}
-		bw = sig1 & 0x3;
-		gi = sig2 & 0x1;
-		rate_mcs = (sig2 >> 4) & 0xF;
+		bw = FIELD_GET(VHT_SIG1_BW, sig1);
+		gi = FIELD_GET(VHT_SIG2_SGI, sig2);
+		rate_mcs = FIELD_GET(VHT_SIG2_MCS, sig2);
 		if (rate_mcs > 9)
 			return;
 		break;
@@ -1356,8 +1230,8 @@ static void pcie_rx_account(struct mwl_priv *priv,
 	sta_info->rx_bw = bw;
 	sta_info->rx_gi = gi;
 	sta_info->rx_rate_mcs = rate_mcs;
-	sta_info->rx_signal = ((le32_to_cpu(acnt_rx->rx_info.rssi_x) >>
-		RXINFO_RSSI_X_SHIFT) & RXINFO_RSSI_X_MASK);
+	sta_info->rx_signal = FIELD_GET(RXINFO_RSSI_X,
+					le32_to_cpu(acnt_rx->rx_info.rssi_x));
 }
 
 static void pcie_tx_per(struct mwl_priv *priv, struct mwl_sta *sta_info,
@@ -1395,13 +1269,10 @@ static void pcie_tx_per(struct mwl_priv *priv, struct mwl_sta *sta_info,
 	else
 		per_index = 0;
 
-	format = rate_info & MWL_TX_RATE_FORMAT_MASK;
-	bw = (rate_info & MWL_TX_RATE_BANDWIDTH_MASK) >>
-		MWL_TX_RATE_BANDWIDTH_SHIFT;
-	gi = (rate_info & MWL_TX_RATE_SHORTGI_MASK) >>
-		MWL_TX_RATE_SHORTGI_SHIFT;
-	mcs = (rate_info & MWL_TX_RATE_RATEIDMCS_MASK) >>
-		MWL_TX_RATE_RATEIDMCS_SHIFT;
+	format = FIELD_GET(MWL_TX_RATE_FORMAT_MASK, rate_info);
+	bw = FIELD_GET(MWL_TX_RATE_BANDWIDTH_MASK, rate_info);
+	gi = FIELD_GET(MWL_TX_RATE_SHORTGI_MASK, rate_info);
+	mcs = FIELD_GET(MWL_TX_RATE_RATEIDMCS_MASK, rate_info);
 
 	/* Rate table index is valid */
 	if (index != 0xff) {
@@ -1493,47 +1364,11 @@ static void pcie_ba_account(struct mwl_priv *priv,
 static void pcie_bf_mimo_ctrl_decode(struct mwl_priv *priv,
 				     struct acnt_bf_mimo_ctrl_s *bf_mimo_ctrl)
 {
-	struct file *fp_data = NULL;
-	const char filename[] = "/tmp/BF_MIMO_Ctrl_Field_Output.txt";
-	char str_buf[256];
-	char *buf = &str_buf[0];
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5,18,0)
-	mm_segment_t oldfs;
-#endif
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5,0,0)
-	oldfs = get_fs();
-	set_fs( get_ds() );
-#elif LINUX_VERSION_CODE < KERNEL_VERSION(5,10,0)
-	oldfs = get_fs();
-	set_fs(KERNEL_DS);
-#elif LINUX_VERSION_CODE < KERNEL_VERSION(5,18,0)
-	oldfs = force_uaccess_begin();
-#endif
-
-	buf += sprintf(buf, "\nMAC: %pM\n", bf_mimo_ctrl->rec_mac);
-	buf += sprintf(buf, "SU_0_MU_1: %d\n", bf_mimo_ctrl->type);
-	buf += sprintf(buf, "MIMO_Ctrl_Field: 0x%x\n",
-		       le32_to_cpu(bf_mimo_ctrl->mimo_ctrl));
-	buf += sprintf(buf, "Comp_BF_Report_First_8Bytes: 0x%llx\n",
-		       le64_to_cpu(bf_mimo_ctrl->comp_bf_rep));
-
-	fp_data = filp_open(filename, O_RDWR | O_CREAT | O_TRUNC, 0);
-
-	if (!IS_ERR(fp_data)) {
-		__kernel_write(fp_data, str_buf, strlen(str_buf),
-			       &fp_data->f_pos);
-		filp_close(fp_data, current->files);
-	} else {
-		wiphy_err(priv->hw->wiphy, "Error opening %s! %ld\n",
-			  filename, PTR_ERR(fp_data));
-	}
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5,10,0)
-	set_fs(oldfs);
-#elif LINUX_VERSION_CODE < KERNEL_VERSION(5,18,0)
-	force_uaccess_end(oldfs);
-#endif
+	wiphy_dbg(priv->hw->wiphy,
+		  "BF MIMO ctrl: MAC %pM %s MIMO_Ctrl_Field 0x%x Comp_BF_Report_First_8Bytes 0x%llx\n",
+		  bf_mimo_ctrl->rec_mac, bf_mimo_ctrl->type ? "MU" : "SU",
+		  le32_to_cpu(bf_mimo_ctrl->mimo_ctrl),
+		  le64_to_cpu(bf_mimo_ctrl->comp_bf_rep));
 }
 
 /* Smallest record length the decoder below reads for each record type. */
@@ -1551,7 +1386,7 @@ static size_t pcie_acnt_min_len(u16 code)
 	case ACNT_CODE_BF_MIMO_CTRL:
 		return sizeof(struct acnt_bf_mimo_ctrl_s);
 	default:
-		return offsetof(struct acnt_s, tsf);
+		return sizeof(struct acnt_s);
 	}
 }
 
@@ -1565,7 +1400,7 @@ static void pcie_process_account(struct ieee80211_hw *hw)
 	size_t rec_len;
 	u16 code;
 	u8 *acnt_recds;
-	u8 *pstart, *pend;
+	void *pstart, *pend;
 	struct acnt_s *acnt;
 	struct acnt_tx_s *acnt_tx;
 	struct acnt_rx_s *acnt_rx;
@@ -1576,6 +1411,7 @@ static void pcie_process_account(struct ieee80211_hw *hw)
 	struct mwl_sta *sta_info;
 	u16 nf_a, nf_b, nf_c, nf_d;
 	u16 stnid;
+	u32 attempts;
 	u8 type;
 
 	acnt_head = readl(pcie_priv->iobase1 + MACREG_REG_ACNTHEAD);
@@ -1600,7 +1436,6 @@ static void pcie_process_account(struct ieee80211_hw *hw)
 				  acnt_head, acnt_tail, read_size);
 			goto process_next;
 		}
-		memset(desc->pacnt_buf, 0, desc->acnt_ring_size);
 		memcpy(desc->pacnt_buf, desc->pacnt_ring + acnt_tail,
 		       desc->acnt_ring_size - acnt_tail);
 		memcpy(desc->pacnt_buf + desc->acnt_ring_size - acnt_tail,
@@ -1619,8 +1454,8 @@ static void pcie_process_account(struct ieee80211_hw *hw)
 
 	pstart = acnt_recds;
 	pend = pstart + read_size;
-	while (pend - pstart >= offsetof(struct acnt_s, tsf)) {
-		acnt = (struct acnt_s *)pstart;
+	while (pend - pstart >= sizeof(struct acnt_s)) {
+		acnt = pstart;
 		code = le16_to_cpu(acnt->code);
 		rec_len = acnt->len * 4;
 
@@ -1645,26 +1480,21 @@ static void pcie_process_account(struct ieee80211_hw *hw)
 			pcie_priv->acnt_drop++;
 			break;
 		case ACNT_CODE_TX_ENQUEUE:
-			acnt_tx = (struct acnt_tx_s *)pstart;
-			sta_info = utils_find_sta(priv, acnt_tx->hdr.wh.addr1);
-			if (sta_info) {
-				spin_lock_bh(&priv->sta_lock);
-				pcie_tx_account(priv, sta_info, acnt_tx);
-				spin_unlock_bh(&priv->sta_lock);
+			acnt_tx = pstart;
+			scoped_guard(spinlock_bh, &priv->sta_lock) {
+				sta_info = utils_find_sta(priv,
+							  acnt_tx->hdr.wh.addr1);
+				if (sta_info)
+					pcie_tx_account(priv, sta_info, acnt_tx);
 			}
 			break;
 		case ACNT_CODE_RX_PPDU:
-			acnt_rx = (struct acnt_rx_s *)pstart;
-			nf_a = (le32_to_cpu(acnt_rx->rx_info.nf_a_b) >>
-				RXINFO_NF_A_SHIFT) & RXINFO_NF_A_MASK;
-			nf_b = (le32_to_cpu(acnt_rx->rx_info.nf_a_b) >>
-				RXINFO_NF_B_SHIFT) & RXINFO_NF_B_MASK;
-			nf_c = (le32_to_cpu(acnt_rx->rx_info.nf_c_d) >>
-				RXINFO_NF_C_SHIFT) & RXINFO_NF_C_MASK;
-			nf_d = (le32_to_cpu(acnt_rx->rx_info.nf_c_d) >>
-				RXINFO_NF_D_SHIFT) & RXINFO_NF_D_MASK;
-			if ((nf_a >= 2048) && (nf_b >= 2048) &&
-			    (nf_c >= 2048) && (nf_d >= 2048)) {
+			acnt_rx = pstart;
+			nf_a = FIELD_GET(RXINFO_NF_A, le32_to_cpu(acnt_rx->rx_info.nf_a_b));
+			nf_b = FIELD_GET(RXINFO_NF_B, le32_to_cpu(acnt_rx->rx_info.nf_a_b));
+			nf_c = FIELD_GET(RXINFO_NF_C, le32_to_cpu(acnt_rx->rx_info.nf_c_d));
+			nf_d = FIELD_GET(RXINFO_NF_D, le32_to_cpu(acnt_rx->rx_info.nf_c_d));
+			if ((nf_a >= 2048) && (nf_b >= 2048) && (nf_c >= 2048) && (nf_d >= 2048)) {
 				nf_a = ((4096 - nf_a) >> 4);
 				nf_b = ((4096 - nf_b) >> 4);
 				nf_c = ((4096 - nf_c) >> 4);
@@ -1672,57 +1502,57 @@ static void pcie_process_account(struct ieee80211_hw *hw)
 				priv->noise =
 					-((nf_a + nf_b + nf_c + nf_d) / 4);
 			}
-			dma_data = (struct pcie_dma_data *)
-				&acnt_rx->rx_info.hdr[0];
-			sta_info = utils_find_sta(priv, dma_data->wh.addr2);
-			if (sta_info) {
-				spin_lock_bh(&priv->sta_lock);
-				pcie_rx_account(priv, sta_info, acnt_rx);
-				spin_unlock_bh(&priv->sta_lock);
+			dma_data = (void *)&acnt_rx->rx_info.hdr[0];
+			scoped_guard(spinlock_bh, &priv->sta_lock) {
+				sta_info = utils_find_sta(priv,
+							  dma_data->wh.addr2);
+				if (sta_info)
+					pcie_rx_account(priv, sta_info, acnt_rx);
 			}
 			break;
 		case ACNT_CODE_RA_STATS:
-			acnt_ra = (struct acnt_ra_s *)pstart;
+			acnt_ra = pstart;
 			stnid = le16_to_cpu(acnt_ra->stn_id);
 			if ((stnid > 0) && (stnid <= priv->stnid_num)) {
 				type = acnt_ra->type;
+				attempts = le32_to_cpu(acnt_ra->tx_attempt_cnt);
 				if (type < 2) {
-					if (acnt_ra->tx_attempt_cnt >= 250)
+					if (attempts >= 250)
 						priv->ra_tx_attempt[type][5]++;
-					else if (acnt_ra->tx_attempt_cnt >= 100)
+					else if (attempts >= 100)
 						priv->ra_tx_attempt[type][4]++;
-					else if (acnt_ra->tx_attempt_cnt >= 50)
+					else if (attempts >= 50)
 						priv->ra_tx_attempt[type][3]++;
-					else if (acnt_ra->tx_attempt_cnt >= 15)
+					else if (attempts >= 15)
 						priv->ra_tx_attempt[type][2]++;
-					else if (acnt_ra->tx_attempt_cnt >= 4)
+					else if (attempts >= 4)
 						priv->ra_tx_attempt[type][1]++;
 					else
 						priv->ra_tx_attempt[type][0]++;
 				}
-				sta_info = utils_find_sta_by_id(priv, stnid);
-				if (sta_info) {
-					spin_lock_bh(&priv->sta_lock);
-					pcie_tx_per(priv, sta_info, acnt_ra);
-					spin_unlock_bh(&priv->sta_lock);
+				scoped_guard(spinlock_bh, &priv->sta_lock) {
+					sta_info = utils_find_sta_by_id(priv,
+									stnid);
+					if (sta_info)
+						pcie_tx_per(priv, sta_info,
+							    acnt_ra);
 				}
 			}
 			break;
 		case ACNT_CODE_BA_STATS:
-			acnt_ba = (struct acnt_ba_s *)pstart;
+			acnt_ba = pstart;
 			if (priv->ba_aid) {
-				spin_lock_bh(&priv->sta_lock);
-				sta_info = utils_find_sta_by_aid(priv,
-								 priv->ba_aid);
-				if (sta_info)
-					pcie_ba_account(priv, sta_info,
-							acnt_ba);
-				spin_unlock_bh(&priv->sta_lock);
+				scoped_guard(spinlock_bh, &priv->sta_lock) {
+					sta_info = utils_find_sta_by_aid(priv,
+									 priv->ba_aid);
+					if (sta_info)
+						pcie_ba_account(priv, sta_info,
+								acnt_ba);
+				}
 			}
 			break;
 		case ACNT_CODE_BF_MIMO_CTRL:
-			acnt_bf_mimo_ctrl =
-				(struct acnt_bf_mimo_ctrl_s *)pstart;
+			acnt_bf_mimo_ctrl = pstart;
 			pcie_bf_mimo_ctrl_decode(priv, acnt_bf_mimo_ctrl);
 			break;
 		default:
@@ -1763,9 +1593,8 @@ static const struct mwl_hif_ops pcie_hif_ops_ndp = {
 	.timer_routine         = pcie_timer_routine_ndp,
 	.tx_xmit               = pcie_tx_xmit_ndp,
 	.tx_return_pkts        = pcie_tx_return_pkts_ndp,
-	.get_device_node       = pcie_get_device_node,
+	.wake_tx_queue         = pcie_wake_tx_queue_ndp,
 	.get_survey            = pcie_get_survey,
-	.reg_access            = pcie_reg_access,
 	.set_sta_id            = pcie_set_sta_id,
 	.process_account       = pcie_process_account,
 	.mcast_cts             = pcie_mcast_cts,
@@ -1773,7 +1602,6 @@ static const struct mwl_hif_ops pcie_hif_ops_ndp = {
 
 static int pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
-	static bool printed_version;
 	struct ieee80211_hw *hw;
 	struct mwl_priv *priv;
 	struct pcie_priv *pcie_priv;
@@ -1783,25 +1611,14 @@ static int pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (id->driver_data >= MWLUNKNOWN)
 		return -ENODEV;
 
-	if (!printed_version) {
-		pr_info("<<%s version %s>>\n",
-			PCIE_DRV_DESC, PCIE_DRV_VERSION);
-		printed_version = true;
-	}
-
-	rc = pci_enable_device(pdev);
-	if (rc) {
-		pr_err("%s: cannot enable new PCI device\n",
-		       PCIE_DRV_NAME);
-		return rc;
-	}
+	rc = pcim_enable_device(pdev);
+	if (rc)
+		return dev_err_probe(&pdev->dev, rc, "cannot enable device\n");
 
 	rc = dma_set_mask(&pdev->dev, DMA_BIT_MASK(32));
-	if (rc) {
-		pr_err("%s: 32-bit PCI DMA not supported\n",
-		       PCIE_DRV_NAME);
-		goto err_pci_disable_device;
-	}
+	if (rc)
+		return dev_err_probe(&pdev->dev, rc,
+				     "32-bit DMA not supported\n");
 
 	pci_set_master(pdev);
 
@@ -1814,29 +1631,13 @@ static int pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 
 	hw = mwl_alloc_hw(MWL_BUS_PCIE, id->driver_data, &pdev->dev,
 			  hif_ops, sizeof(*pcie_priv));
-	if (!hw) {
-		pr_err("%s: mwlwifi hw alloc failed\n",
-		       PCIE_DRV_NAME);
-		rc = -ENOMEM;
-		goto err_pci_disable_device;
-	}
-
-	pci_set_drvdata(pdev, hw);
+	if (!hw)
+		return -ENOMEM;
 
 	priv = hw->priv;
 	priv->antenna_tx = pcie_chip_tbl[priv->chip_type].antenna_tx;
 	priv->antenna_rx = pcie_chip_tbl[priv->chip_type].antenna_rx;
 	pcie_priv = priv->hif.priv;
-	pcie_priv->mwl_priv = priv;
-
-	priv->rate_adapt_mode = rate_adapt_mode;
-	priv->dwds_stamode = dwds_stamode;
-	priv->optimization_level = optimization_level;
-	priv->dump_hostcmd = dump_hostcmd;
-	priv->feature = feature;
-
-	pr_info("rate_adapt_mode: %d, dwds_stamode: %d, optimization_level: %d, dump_hostcmd: %d, feature: %x\n",
-			rate_adapt_mode, dwds_stamode, optimization_level, dump_hostcmd, feature);
 
 	pcie_priv->pdev = pdev;
 	if (id->driver_data != MWL8964) {
@@ -1855,45 +1656,37 @@ static int pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (rc)
 		goto err_alloc_pci_resource;
 
-	rc = mwl_init_hw(hw, pcie_chip_tbl[priv->chip_type].fw_image,
-			 pcie_chip_tbl[priv->chip_type].cal_file,
-			 pcie_chip_tbl[priv->chip_type].txpwrlmt_file);
+	rc = mwl_init_hw(priv, pcie_chip_tbl[priv->chip_type].fw_image);
 	if (rc)
 		goto err_wl_init;
 
-	vendor_cmd_basic_event(hw->wiphy, MWL_VENDOR_EVENT_DRIVER_READY);
+	pci_set_drvdata(pdev, priv);
 
 	return rc;
 
 err_wl_init:
-
 	pcie_reset(hw);
-
 err_alloc_pci_resource:
-
-	pci_set_drvdata(pdev, NULL);
-	mwl_free_hw(hw);
-
-err_pci_disable_device:
-
-	pci_disable_device(pdev);
-
+	mwl_free_hw(priv);
 	return rc;
 }
 
 static void pcie_remove(struct pci_dev *pdev)
 {
-	struct ieee80211_hw *hw = pci_get_drvdata(pdev);
-	struct mwl_priv *priv = hw->priv;
+	struct mwl_priv *priv = pci_get_drvdata(pdev);
 
-	priv->rmmod = true;
-	while (priv->in_send_cmd)
-		usleep_range(1000, 2000);
-	vendor_cmd_basic_event(hw->wiphy, MWL_VENDOR_EVENT_DRIVER_START_REMOVE);
-	mwl_deinit_hw(hw);
+	/* mac80211 still removes keys and stations while it unregisters,
+	 * so only cut commands short now if the firmware has stopped
+	 * answering; mwl_wl_deinit() does it once mac80211 is done.
+	 */
+	if (priv->cmd_timeouts) {
+		priv->rmmod = true;
+		while (priv->in_send_cmd)
+			usleep_range(1000, 2000);
+	}
+	mwl_deinit_hw(priv);
 	pci_set_drvdata(pdev, NULL);
-	mwl_free_hw(hw);
-	pci_disable_device(pdev);
+	mwl_free_hw(priv);
 }
 
 static struct pci_driver mwl_pcie_driver = {
@@ -1903,16 +1696,6 @@ static struct pci_driver mwl_pcie_driver = {
 	.remove   = pcie_remove
 };
 
-module_param(rate_adapt_mode, bool, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP);
-MODULE_PARM_DESC(rate_adapt_mode, "rate adapt mode");
-module_param(optimization_level, bool, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP);
-MODULE_PARM_DESC(optimization_level, "Optimization level");
-module_param(dwds_stamode, bool, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP);
-MODULE_PARM_DESC(dwds_stamode, "dwds stamode");
-module_param(dump_hostcmd, bool, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP);
-MODULE_PARM_DESC(dump_hostcmd, "dump_hostcmd");
-module_param(feature, uint, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP);
-MODULE_PARM_DESC(feature, "set feature hw");
 
 module_pci_driver(mwl_pcie_driver);
 
@@ -1920,7 +1703,4 @@ MODULE_DESCRIPTION(PCIE_DRV_DESC);
 MODULE_VERSION(PCIE_DRV_VERSION);
 MODULE_AUTHOR("Marvell Semiconductor, Inc.");
 MODULE_LICENSE("GPL v2");
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5,15,30)
-MODULE_SUPPORTED_DEVICE(PCIE_DEV_NAME);
-#endif
 MODULE_DEVICE_TABLE(pci, pcie_id_tbl);

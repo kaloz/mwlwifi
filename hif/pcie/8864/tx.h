@@ -20,12 +20,14 @@
 
 int pcie_8864_tx_init(struct ieee80211_hw *hw);
 void pcie_8864_tx_deinit(struct ieee80211_hw *hw);
-void pcie_8864_tx_skbs(unsigned long data);
-void pcie_8864_tx_done(unsigned long data);
-void pcie_8864_tx_done_task(unsigned long data);
+void pcie_8864_tx_skbs(struct work_struct *work);
+void pcie_8864_tx_done(struct ieee80211_hw *hw);
+void pcie_8864_tx_done_task(struct work_struct *work);
 void pcie_8864_tx_xmit(struct ieee80211_hw *hw,
 		       struct ieee80211_tx_control *control,
 		       struct sk_buff *skb);
+void pcie_8864_wake_tx_queue(struct ieee80211_hw *hw,
+			     struct ieee80211_txq *txq);
 void pcie_8864_tx_del_pkts_via_vif(struct ieee80211_hw *hw,
 				   struct ieee80211_vif *vif);
 void pcie_8864_tx_del_pkts_via_sta(struct ieee80211_hw *hw,
