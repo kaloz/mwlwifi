@@ -806,3 +806,7 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 		spin_unlock_bh(&priv->stream_lock);
 	}
 }
+
+#if IS_ENABLED(CONFIG_MWLWIFI_KUNIT_TEST)
+#include "tx_test.c"
+#endif
