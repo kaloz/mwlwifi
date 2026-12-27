@@ -623,7 +623,7 @@ static void mwl_heartbeat_handle(struct work_struct *work)
 {
 	struct mwl_priv *priv =
 		container_of(work, struct mwl_priv, heartbeat_handle);
-	u32 val;
+	u32 val = 0;
 
 	mwl_fwcmd_get_addr_value(priv->hw, 0, 1, &val, 0);
 	priv->heartbeating = false;

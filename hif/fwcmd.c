@@ -1145,6 +1145,9 @@ int mwl_fwcmd_get_addr_value(struct ieee80211_hw *hw, u32 addr, u32 len,
 	struct hostcmd_cmd_mem_addr_access *pcmd;
 	int i;
 
+	if (!len || len > ARRAY_SIZE(pcmd->value))
+		return -EINVAL;
+
 	pcmd = (struct hostcmd_cmd_mem_addr_access *)&priv->pcmd_buf[0];
 
 	mutex_lock(&priv->fwcmd_mutex);
