@@ -1,0 +1,31 @@
+name: kunit
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # The driver against a made-up firmware, in a virtual machine: see
+  # hif/pcie/pcie_test.c.
+  kunit:
+    name: kunit linux-${{ matrix.kernel }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: ['6.18', '7.3']
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libelf-dev libssl-dev qemu-system-x86
+
+      - name: Run the KUnit tests
+        run: .github/ci-kunit.sh ${{ matrix.kernel }} ${{ runner.temp }}/kunit

@@ -1976,3 +1976,7 @@ MODULE_LICENSE("GPL v2");
 MODULE_SUPPORTED_DEVICE(PCIE_DEV_NAME);
 #endif
 MODULE_DEVICE_TABLE(pci, pcie_id_tbl);
+
+#if IS_ENABLED(CONFIG_MWLWIFI_KUNIT_TEST)
+#include "pcie_test.c"
+#endif

@@ -21,3 +21,12 @@ config MWLWIFI
 		supporting more comprehensive client functions for laptops/embedded
 		devices. MWLWIFI is mac80211-based for full AP/Wireless Bridge.
 
+config MWLWIFI_KUNIT_TEST
+	bool "KUnit tests for mwlwifi" if !KUNIT_ALL_TESTS
+	depends on MWLWIFI=y && KUNIT=y
+	default KUNIT_ALL_TESTS
+	help
+		Build the tests that run without a card: a thread plays the
+		firmware. See .github/ci-kunit.sh.
+
+		If unsure, say N.
