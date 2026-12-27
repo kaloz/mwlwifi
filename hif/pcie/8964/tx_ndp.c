@@ -432,8 +432,6 @@ void pcie_tx_skbs_ndp(unsigned long data)
 				ieee80211_wake_queue(hw, queue);
 		}
 	}
-
-	pcie_priv->is_tx_schedule = false;
 }
 
 void pcie_tx_done_ndp(struct ieee80211_hw *hw)
@@ -770,10 +768,7 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 
 	skb_queue_tail(&pcie_priv->txq[index], skb);
 
-	if (!pcie_priv->is_tx_schedule) {
-		tasklet_schedule(&pcie_priv->tx_task);
-		pcie_priv->is_tx_schedule = true;
-	}
+	tasklet_schedule(&pcie_priv->tx_task);
 
 	/* Initiate the ampdu session here */
 	if (start_ba_session) {

@@ -592,7 +592,6 @@ struct pcie_priv {
 	unsigned int tx_head_room;
 	int txq_limit;
 	int txq_wake_threshold;
-	bool is_tx_schedule;
 	bool is_tx_done_schedule;
 	int recv_limit;
 	bool is_rx_schedule;
