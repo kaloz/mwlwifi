@@ -54,7 +54,6 @@ static const struct file_operations mwl_debugfs_##name##_fops = { \
 
 static const char chipname[MWLUNKNOWN][8] = {
 	"88W8864",
-	"88W8897",
 	"88W8964"
 };
 

@@ -635,15 +635,6 @@ static bool mwl_fwcmd_append_ie(struct hostcmd_cmd_set_ies *pcmd, u16 *len,
 	return true;
 }
 
-/* The 88W8864 and 88W8964 firmware cut the RSN element from the BSS
- * start command of every BSS on the radio to the same length, so pass
- * it along with the other elements in SET_IES instead.
- */
-static bool mwl_fwcmd_rsn_in_set_ies(struct mwl_priv *priv)
-{
-	return priv->chip_type == MWL8864 || priv->chip_type == MWL8964;
-}
-
 static int mwl_fwcmd_set_ies(struct mwl_priv *priv, struct mwl_vif *mwl_vif)
 {
 	struct hostcmd_cmd_set_ies *pcmd;
@@ -680,14 +671,12 @@ static int mwl_fwcmd_set_ies(struct mwl_priv *priv, struct mwl_vif *mwl_vif)
 				  beacon->ie_meshcfg_len);
 	ok &= mwl_fwcmd_append_ie(pcmd, &ie_len, beacon->ie_meshchsw_ptr,
 				  beacon->ie_meshchsw_len);
-	if (priv->chip_type == MWL8897)
-		ok &= mwl_fwcmd_append_ie(pcmd, &ie_len, beacon->ie_wmm_ptr,
-					  beacon->ie_wmm_len);
-	/* Without the RSN element, the beacon would advertise an open
-	 * network, so fail rather than drop it.
+	/* The firmware cuts the RSN element from the BSS start command of
+	 * every BSS on the radio to the same length, so pass it here
+	 * instead. Without it, the beacon would advertise an open network,
+	 * so fail rather than drop it.
 	 */
-	if (mwl_fwcmd_rsn_in_set_ies(priv) &&
-	    !mwl_fwcmd_append_ie(pcmd, &ie_len, beacon->ie_rsn48_ptr,
+	if (!mwl_fwcmd_append_ie(pcmd, &ie_len, beacon->ie_rsn48_ptr,
 				 beacon->ie_rsn48_len)) {
 		mutex_unlock(&priv->fwcmd_mutex);
 		wiphy_err(priv->hw->wiphy,
@@ -750,11 +739,6 @@ static int mwl_fwcmd_set_ap_beacon(struct mwl_priv *priv,
 	if (mwl_vif->beacon_info.ie_wpa_len > sizeof(pcmd->start_cmd.wpa_ie))
 		goto ielenerr;
 
-	if (!mwl_fwcmd_rsn_in_set_ies(priv) &&
-	    mwl_vif->beacon_info.ie_rsn48_len >
-	    sizeof(pcmd->start_cmd.rsn48_ie))
-		goto ielenerr;
-
 	pcmd = (struct hostcmd_cmd_ap_beacon *)&priv->pcmd_buf[0];
 
 	mutex_lock(&priv->fwcmd_mutex);
@@ -783,11 +767,6 @@ static int mwl_fwcmd_set_ap_beacon(struct mwl_priv *priv,
 
 	memcpy(&pcmd->start_cmd.wpa_ie, mwl_vif->beacon_info.ie_wpa_ptr,
 	       mwl_vif->beacon_info.ie_wpa_len);
-
-	if (!mwl_fwcmd_rsn_in_set_ies(priv))
-		memcpy(&pcmd->start_cmd.rsn48_ie,
-		       mwl_vif->beacon_info.ie_rsn48_ptr,
-		       mwl_vif->beacon_info.ie_rsn48_len);
 
 	memcpy(pcmd->start_cmd.b_rate_set, mwl_vif->beacon_info.b_rate_set,
 	       SYSADPT_MAX_DATA_RATES_G);

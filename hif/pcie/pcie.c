@@ -54,7 +54,6 @@ static unsigned int feature = 0x0;
 static struct pci_device_id pcie_id_tbl[] = {
 	{ PCI_VDEVICE(MARVELL, 0x2a55),     .driver_data = MWL8864, },
 	{ PCI_VDEVICE(MARVELL, 0xb050),     .driver_data = MWL8864, },
-	{ PCI_VDEVICE(MARVELL, 0x2b38),     .driver_data = MWL8897, },
 	{ PCI_VDEVICE(MARVELL, 0x2b40),     .driver_data = MWL8964, },
 	{ },
 };
@@ -65,12 +64,6 @@ static struct mwl_chip_info pcie_chip_tbl[] = {
 		.fw_image	= "mwlwifi/88W8864.bin",
 		.antenna_tx	= ANTENNA_TX_4_AUTO,
 		.antenna_rx	= ANTENNA_RX_4_AUTO,
-	},
-	[MWL8897] = {
-		.part_name	= "88W8897",
-		.fw_image	= "mwlwifi/88W8897.bin",
-		.antenna_tx	= ANTENNA_TX_2,
-		.antenna_rx	= ANTENNA_RX_2,
 	},
 	[MWL8964] = {
 		.part_name	= "88W8964",

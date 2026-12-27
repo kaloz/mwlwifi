@@ -122,7 +122,6 @@ static const u8 TX_HISTO_PER_THRES[TX_RATE_HISTO_PER_CNT - 1] = {6, 12, 20, 30};
 
 enum {
 	MWL8864 = 0,
-	MWL8897,
 	MWL8964,
 	MWLUNKNOWN,
 };

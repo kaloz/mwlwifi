@@ -770,8 +770,7 @@ static int mwl_mac80211_sta_add(struct ieee80211_hw *hw,
 	if (vif->type == NL80211_IFTYPE_STATION)
 		sta->aid = 1;
 	mwl_vif = mwl_dev_get_vif(vif);
-	if ((priv->chip_type == MWL8964 || priv->chip_type == MWL8864) &&
-	    vif->type == NL80211_IFTYPE_AP)
+	if (vif->type == NL80211_IFTYPE_AP)
 		mwl_mac80211_sta_evict(hw, sta->addr);
 	stnid = utils_assign_stnid(priv, mwl_vif->macid, sta->aid);
 	if (!stnid)
