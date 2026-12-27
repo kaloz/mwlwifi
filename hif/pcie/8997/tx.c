@@ -123,29 +123,32 @@ static void pcie_txbd_ring_delete(struct mwl_priv *priv)
 {
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 	struct sk_buff *skb;
-	struct pcie_tx_desc *tx_desc;
+	struct pcie_data_buf *data_buf;
 	int num;
+
+	/* The ring has the DMA address and length of the buffers, so
+	 * return them before freeing it.
+	 */
+	for (num = 0; num < PCIE_MAX_TXRX_BD; num++) {
+		skb = pcie_priv->tx_buf_list[num];
+		if (skb) {
+			data_buf = pcie_priv->txbd_ring[num];
+
+			dma_unmap_single(&(pcie_priv->pdev)->dev,
+					 le64_to_cpu(data_buf->paddr),
+					 le16_to_cpu(data_buf->len),
+					 DMA_TO_DEVICE);
+			dev_kfree_skb_any(skb);
+		}
+		pcie_priv->tx_buf_list[num] = NULL;
+		pcie_priv->txbd_ring[num] = NULL;
+	}
 
 	if (pcie_priv->txbd_ring_vbase) {
 		dma_free_coherent(priv->dev,
 				  pcie_priv->txbd_ring_size,
 				  pcie_priv->txbd_ring_vbase,
 				  pcie_priv->txbd_ring_pbase);
-	}
-
-	for (num = 0; num < PCIE_MAX_TXRX_BD; num++) {
-		pcie_priv->txbd_ring[num] = NULL;
-		if (pcie_priv->tx_buf_list[num]) {
-			skb = pcie_priv->tx_buf_list[num];
-			tx_desc = (struct pcie_tx_desc *)skb->data;
-
-			dma_unmap_single(&(pcie_priv->pdev)->dev,
-					 le32_to_cpu(tx_desc->pkt_ptr),
-					 skb->len,
-					 DMA_TO_DEVICE);
-			dev_kfree_skb_any(skb);
-		}
-		pcie_priv->tx_buf_list[num] = NULL;
 	}
 
 	pcie_priv->txbd_wrptr = 0;
@@ -401,7 +404,7 @@ static void pcie_pfu_tx_done(struct mwl_priv *priv)
 			tx_desc = &pfu_dma->tx_desc;
 			dma_data = &pfu_dma->dma_data;
 			dma_unmap_single(&(pcie_priv->pdev)->dev,
-					 le32_to_cpu(data_buf->paddr),
+					 le64_to_cpu(data_buf->paddr),
 					 le16_to_cpu(data_buf->len),
 					 DMA_TO_DEVICE);
 			tx_desc->pkt_ptr = 0;
