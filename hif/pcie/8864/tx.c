@@ -585,7 +585,12 @@ void pcie_8864_tx_skbs(unsigned long data)
 			tx_info = IEEE80211_SKB_CB(tx_skb);
 			tx_ctrl = (struct pcie_tx_ctrl *)tx_info->driver_data;
 
-			if (tx_ctrl->tx_priority >= SYSADPT_TX_WMM_QUEUES)
+			/* An A-MSDU that was put back on the queue is
+			 * already aggregated.
+			 */
+			if (tx_ctrl->tx_priority >= SYSADPT_TX_WMM_QUEUES &&
+			    !(tx_ctrl->qos_ctrl &
+			      IEEE80211_QOS_CTL_A_MSDU_PRESENT))
 				tx_skb = pcie_tx_do_amsdu(priv, num,
 							  tx_skb, tx_info);
 
