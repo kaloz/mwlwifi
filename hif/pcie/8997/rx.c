@@ -71,12 +71,52 @@ static int pcie_rx_ring_alloc(struct mwl_priv *priv)
 	return 0;
 }
 
+static struct sk_buff *pcie_rx_alloc_skb(struct mwl_priv *priv,
+					 dma_addr_t *dma)
+{
+	struct pcie_priv *pcie_priv = priv->hif.priv;
+	struct pcie_desc_data *desc = &pcie_priv->desc_data[0];
+	struct sk_buff *skb;
+
+	/* The firmware may fill all of rx_buf_size after the headroom. */
+	skb = dev_alloc_skb(PCIE_MIN_BYTES_HEADROOM + desc->rx_buf_size);
+	if (!skb)
+		return NULL;
+
+	skb_reserve(skb, PCIE_MIN_BYTES_HEADROOM);
+
+	*dma = dma_map_single(&(pcie_priv->pdev)->dev, skb->data,
+			      desc->rx_buf_size, DMA_FROM_DEVICE);
+	if (dma_mapping_error(&(pcie_priv->pdev)->dev, *dma)) {
+		dev_kfree_skb_any(skb);
+		wiphy_err_ratelimited(priv->hw->wiphy,
+				      "failed to map pci memory!\n");
+		return NULL;
+	}
+
+	return skb;
+}
+
+static void pcie_rx_set_buff(struct pcie_desc_data *desc,
+			     struct pcie_rx_hndl *rx_hndl,
+			     struct sk_buff *skb, dma_addr_t dma)
+{
+	rx_hndl->psk_buff = skb;
+	rx_hndl->pdesc->status = EAGLE_RXD_STATUS_OK;
+	rx_hndl->pdesc->qos_ctrl = 0x0000;
+	rx_hndl->pdesc->channel = 0x00;
+	rx_hndl->pdesc->rssi = 0x00;
+	rx_hndl->pdesc->pkt_len = cpu_to_le16(desc->rx_buf_size);
+	rx_hndl->pdesc->pphys_buff_data = cpu_to_le32(dma);
+}
+
 static int pcie_rx_ring_init(struct mwl_priv *priv)
 {
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 	struct pcie_desc_data *desc;
 	int i;
 	struct pcie_rx_hndl *rx_hndl;
+	struct sk_buff *skb;
 	dma_addr_t dma;
 	u32 val;
 
@@ -88,38 +128,18 @@ static int pcie_rx_ring_init(struct mwl_priv *priv)
 		for (i = 0; i < PCIE_MAX_NUM_RX_DESC; i++) {
 			rx_hndl = &desc->rx_hndl[i];
 			rx_hndl->pdesc = &desc->prx_ring[i];
-			rx_hndl->psk_buff =
-				dev_alloc_skb(desc->rx_buf_size);
 
-			if (!rx_hndl->psk_buff) {
+			skb = pcie_rx_alloc_skb(priv, &dma);
+			if (!skb) {
 				wiphy_err(priv->hw->wiphy,
 					  "rxdesc %i: no skbuff available\n",
 					  i);
 				return -ENOMEM;
 			}
 
-			skb_reserve(rx_hndl->psk_buff,
-				    PCIE_MIN_BYTES_HEADROOM);
+			pcie_rx_set_buff(desc, rx_hndl, skb, dma);
 			desc->prx_ring[i].rx_control =
 				EAGLE_RXD_CTRL_DRIVER_OWN;
-			desc->prx_ring[i].status = EAGLE_RXD_STATUS_OK;
-			desc->prx_ring[i].qos_ctrl = 0x0000;
-			desc->prx_ring[i].channel = 0x00;
-			desc->prx_ring[i].rssi = 0x00;
-			desc->prx_ring[i].pkt_len =
-				cpu_to_le16(SYSADPT_MAX_AGGR_SIZE);
-			dma = dma_map_single(&(pcie_priv->pdev)->dev,
-					     rx_hndl->psk_buff->data,
-					     desc->rx_buf_size,
-					     DMA_FROM_DEVICE);
-			if (dma_mapping_error(&(pcie_priv->pdev)->dev, dma)) {
-				dev_kfree_skb_any(rx_hndl->psk_buff);
-				rx_hndl->psk_buff = NULL;
-				wiphy_err(priv->hw->wiphy,
-					  "failed to map pci memory!\n");
-				return -ENOMEM;
-			}
-			desc->prx_ring[i].pphys_buff_data = cpu_to_le32(dma);
 			val = (u32)desc->pphys_rx_ring +
 			      ((i + 1) * sizeof(struct pcie_rx_desc));
 			desc->prx_ring[i].pphys_next = cpu_to_le32(val);
@@ -307,44 +327,6 @@ static inline void pcie_rx_process_amsdu(struct mwl_priv *priv,
 	}
 }
 
-static inline int pcie_rx_refill(struct mwl_priv *priv,
-				 struct pcie_rx_hndl *rx_hndl)
-{
-	struct pcie_priv *pcie_priv = priv->hif.priv;
-	struct pcie_desc_data *desc;
-	dma_addr_t dma;
-
-	desc = &pcie_priv->desc_data[0];
-
-	rx_hndl->psk_buff = dev_alloc_skb(desc->rx_buf_size);
-
-	if (!rx_hndl->psk_buff)
-		return -ENOMEM;
-
-	skb_reserve(rx_hndl->psk_buff, PCIE_MIN_BYTES_HEADROOM);
-
-	rx_hndl->pdesc->status = EAGLE_RXD_STATUS_OK;
-	rx_hndl->pdesc->qos_ctrl = 0x0000;
-	rx_hndl->pdesc->channel = 0x00;
-	rx_hndl->pdesc->rssi = 0x00;
-	rx_hndl->pdesc->pkt_len = cpu_to_le16(desc->rx_buf_size);
-
-	dma = dma_map_single(&(pcie_priv->pdev)->dev,
-			     rx_hndl->psk_buff->data,
-			     desc->rx_buf_size,
-			     DMA_FROM_DEVICE);
-	if (dma_mapping_error(&(pcie_priv->pdev)->dev, dma)) {
-		dev_kfree_skb_any(rx_hndl->psk_buff);
-		wiphy_err(priv->hw->wiphy,
-			  "failed to map pci memory!\n");
-		return -ENOMEM;
-	}
-
-	rx_hndl->pdesc->pphys_buff_data = cpu_to_le32(dma);
-
-	return 0;
-}
-
 int pcie_8997_rx_init(struct ieee80211_hw *hw)
 {
 	struct mwl_priv *priv = hw->priv;
@@ -384,7 +366,9 @@ int pcie_8997_poll_napi(struct napi_struct *napi, int budget)
 	struct pcie_rx_hndl *curr_hndl;
 	int work_done = 0;
 	struct sk_buff *prx_skb = NULL;
+	struct sk_buff *new_skb;
 	struct sk_buff *monitor_skb;
+	dma_addr_t dma;
 	int pkt_len;
 	struct ieee80211_rx_status *status;
 	struct ieee80211_hdr *wh;
@@ -406,8 +390,17 @@ int pcie_8997_poll_napi(struct napi_struct *napi, int budget)
 		/* Read the rest of the descriptor only after rx_control. */
 		dma_rmb();
 		prx_skb = curr_hndl->psk_buff;
-		if (unlikely(!prx_skb))
-			goto out;
+
+		/* Replace the buffer before handing this one up. If there
+		 * is no replacement, drop the frame and reuse its buffer.
+		 */
+		new_skb = pcie_rx_alloc_skb(priv, &dma);
+		if (unlikely(!new_skb)) {
+			dma = le32_to_cpu(curr_hndl->pdesc->pphys_buff_data);
+			new_skb = prx_skb;
+			goto refill;
+		}
+
 		dma_unmap_single(&(pcie_priv->pdev)->dev,
 				 le32_to_cpu(curr_hndl->pdesc->pphys_buff_data),
 				 desc->rx_buf_size,
@@ -417,13 +410,13 @@ int pcie_8997_poll_napi(struct napi_struct *napi, int budget)
 		if (unlikely(pkt_len < sizeof(struct pcie_dma_data) ||
 			     skb_tailroom(prx_skb) < pkt_len)) {
 			dev_kfree_skb_any(prx_skb);
-			goto out;
+			goto refill;
 		}
 
 		if (unlikely(curr_hndl->pdesc->channel !=
 		    hw->conf.chandef.chan->hw_value)) {
 			dev_kfree_skb_any(prx_skb);
-			goto out;
+			goto refill;
 		}
 
 		status = IEEE80211_SKB_RXCB(prx_skb);
@@ -467,7 +460,7 @@ int pcie_8997_poll_napi(struct napi_struct *napi, int budget)
 		if (unlikely(!pcie_rx_remove_dma_header(prx_skb,
 						curr_hndl->pdesc->qos_ctrl))) {
 			dev_kfree_skb_any(prx_skb);
-			goto out;
+			goto refill;
 		}
 
 		wh = (struct ieee80211_hdr *)prx_skb->data;
@@ -488,7 +481,7 @@ int pcie_8997_poll_napi(struct napi_struct *napi, int budget)
 
 			if ((*qc & IEEE80211_QOS_CTL_A_MSDU_PRESENT) && (ieee80211_has_a4(wh->frame_control))) {
 				pcie_rx_process_amsdu(priv, prx_skb, status);
-				goto out;
+				goto refill;
 			}
 		}
 
@@ -506,10 +499,11 @@ int pcie_8997_poll_napi(struct napi_struct *napi, int budget)
 		}
 
 		ieee80211_rx_napi(hw, NULL, prx_skb, &pcie_priv->napi);
-out:
-		pcie_rx_refill(priv, curr_hndl);
+refill:
+		pcie_rx_set_buff(desc, curr_hndl, new_skb, dma);
+		/* Hand the descriptor back to the firmware last. */
+		dma_wmb();
 		curr_hndl->pdesc->rx_control = EAGLE_RXD_CTRL_DRIVER_OWN;
-		curr_hndl->pdesc->qos_ctrl = 0;
 		curr_hndl = curr_hndl->pnext;
 		work_done++;
 	}
