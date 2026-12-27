@@ -242,9 +242,9 @@ static inline void pcie_rx_status(struct mwl_priv *priv,
 	}
 }
 
-static inline int pcie_rx_process_amsdu(struct mwl_priv *priv,
-					     struct sk_buff *skb,
-					     struct ieee80211_rx_status *status)
+static inline void pcie_rx_process_amsdu(struct mwl_priv *priv,
+					 struct sk_buff *skb,
+					 struct ieee80211_rx_status *status)
 {
 	struct ieee80211_hdr *wh;
 	u8 *qc;
@@ -254,7 +254,6 @@ static inline int pcie_rx_process_amsdu(struct mwl_priv *priv,
 	u8 *data;
 	u16 frame_len;
 	struct sk_buff *newskb;
-	int work_done = 0;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 
 	wh = (struct ieee80211_hdr *)skb->data;
@@ -270,7 +269,7 @@ static inline int pcie_rx_process_amsdu(struct mwl_priv *priv,
 	len = wh_len;
 	data = skb->data;
 
-	while (len < skb->len) {
+	while (len + ETH_HLEN <= skb->len) {
 		frame_len = *(u8 *)(data + len + ETH_HLEN - 1) |
 			(*(u8 *)(data + len + ETH_HLEN - 2) << 8);
 
@@ -296,7 +295,6 @@ static inline int pcie_rx_process_amsdu(struct mwl_priv *priv,
 			status->flag &= ~RX_FLAG_AMSDU_MORE;
 		memcpy(IEEE80211_SKB_RXCB(newskb), status, sizeof(*status));
 		ieee80211_rx_napi(priv->hw, NULL, newskb, &pcie_priv->napi);
-		work_done++;
 	}
 
 	if (priv->rx_decrypt && (status->flag & RX_FLAG_DECRYPTED)) {
@@ -307,8 +305,6 @@ static inline int pcie_rx_process_amsdu(struct mwl_priv *priv,
 	} else {
 		dev_kfree_skb_any(skb);
 	}
-
-	return work_done;
 }
 
 static inline int pcie_rx_refill(struct mwl_priv *priv,
@@ -488,7 +484,7 @@ int pcie_8997_poll_napi(struct napi_struct *napi, int budget)
 				*qc |= 7;
 
 			if ((*qc & IEEE80211_QOS_CTL_A_MSDU_PRESENT) && (ieee80211_has_a4(wh->frame_control))) {
-				work_done += pcie_rx_process_amsdu(priv, prx_skb, status);
+				pcie_rx_process_amsdu(priv, prx_skb, status);
 				goto out;
 			}
 		}
