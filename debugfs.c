@@ -600,10 +600,12 @@ static ssize_t mwl_debugfs_vif_read(struct file *file, char __user *ubuf,
 			  beacon_info->ie_rsn48_len, "RSN48:");
 		dump_data(p, size, &len, beacon_info->ie_mde_ptr,
 			  beacon_info->ie_mde_len, "MDE:");
-		dump_data(p, size, &len, beacon_info->ie_ht_ptr,
-			  beacon_info->ie_ht_len, "HT:");
-		dump_data(p, size, &len, beacon_info->ie_vht_ptr,
-			  beacon_info->ie_vht_len, "VHT:");
+		dump_data(p, size, &len, beacon_info->ie_list_ht,
+			  min_t(int, beacon_info->ie_ht_len,
+				sizeof(beacon_info->ie_list_ht)), "HT:");
+		dump_data(p, size, &len, beacon_info->ie_list_vht,
+			  min_t(int, beacon_info->ie_vht_len,
+				sizeof(beacon_info->ie_list_vht)), "VHT:");
 		if (vif->type == NL80211_IFTYPE_MESH_POINT) {
 			dump_data(p, size, &len, beacon_info->ie_meshid_ptr,
 				  beacon_info->ie_meshid_len, "MESHID:");
