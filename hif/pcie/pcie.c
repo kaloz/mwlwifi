@@ -701,14 +701,26 @@ static void pcie_timer_routine(struct ieee80211_hw *hw)
 	spin_unlock_bh(&priv->stream_lock);
 }
 
+static void pcie_tx_purge_queues(struct ieee80211_hw *hw)
+{
+	struct mwl_priv *priv = hw->priv;
+	struct pcie_priv *pcie_priv = priv->hif.priv;
+	int num;
+
+	for (num = 0; num < PCIE_NUM_OF_DESC_DATA; num++)
+		ieee80211_purge_tx_queue(hw, &pcie_priv->txq[num]);
+}
+
 static void pcie_8997_tx_return_pkts(struct ieee80211_hw *hw)
 {
 	pcie_8997_tx_done((unsigned long)hw);
+	pcie_tx_purge_queues(hw);
 }
 
 static void pcie_8864_tx_return_pkts(struct ieee80211_hw *hw)
 {
 	pcie_8864_tx_done((unsigned long)hw);
+	pcie_tx_purge_queues(hw);
 }
 
 static struct device_node *pcie_get_device_node(struct ieee80211_hw *hw)
@@ -899,7 +911,6 @@ static int pcie_init_ndp(struct ieee80211_hw *hw)
 	tasklet_disable(&pcie_priv->rx_task);
 	pcie_priv->txq_limit = TX_QUEUE_LIMIT;
 	pcie_priv->txq_wake_threshold = TX_WAKE_Q_THRESHOLD;
-	pcie_priv->is_tx_schedule = false;
 	pcie_priv->recv_limit = MAX_NUM_RX_DESC;
 	pcie_priv->is_rx_schedule = false;
 	pcie_priv->data_tasks_killed = false;
@@ -1167,27 +1178,29 @@ static void pcie_timer_routine_ndp(struct ieee80211_hw *hw)
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 	int num = SYSADPT_TX_WMM_QUEUES;
-	static int cnt;
 
-	if (!pcie_priv->is_tx_schedule) {
-		while (num--) {
-			if (skb_queue_len(&pcie_priv->txq[num]) > 0) {
-				tasklet_schedule(&pcie_priv->tx_task);
-				pcie_priv->is_tx_schedule = true;
-				break;
-			}
+	while (num--) {
+		if (skb_queue_len(&pcie_priv->txq[num]) > 0) {
+			tasklet_schedule(&pcie_priv->tx_task);
+			break;
 		}
 	}
 
-	if ((++cnt * SYSADPT_TIMER_WAKEUP_TIME) >= CHECK_TX_DONE_TIME) {
+	if ((++pcie_priv->tx_done_timer_cnt * SYSADPT_TIMER_WAKEUP_TIME) >=
+	    CHECK_TX_DONE_TIME) {
 		pcie_tx_done_ndp(hw);
-		cnt = 0;
+		pcie_priv->tx_done_timer_cnt = 0;
 	}
 }
 
 static void pcie_tx_return_pkts_ndp(struct ieee80211_hw *hw)
 {
 	pcie_tx_done_ndp(hw);
+
+	/* The firmware returns the frames it holds later, or they are
+	 * dropped on removal. Only the queued ones can be dropped here.
+	 */
+	pcie_tx_purge_queues(hw);
 }
 
 static void pcie_set_sta_id(struct ieee80211_hw *hw,

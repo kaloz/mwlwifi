@@ -96,7 +96,7 @@ static void mwl_mac80211_tx(struct ieee80211_hw *hw,
 	if (!priv->radio_on) {
 		wiphy_warn(hw->wiphy,
 			   "dropped TX frame since radio is disabled\n");
-		dev_kfree_skb_any(skb);
+		ieee80211_free_txskb(hw, skb);
 		return;
 	}
 

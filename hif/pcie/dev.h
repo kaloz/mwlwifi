@@ -485,6 +485,9 @@ struct pcie_desc_data_ndp {
 	/* keept the skb owned by fw */
 	dma_addr_t pphys_tx_buflist[MAX_TX_RING_SEND_SIZE];
 	struct sk_buff *tx_vbuflist[MAX_TX_RING_SEND_SIZE];
+	u16 tx_buflen[MAX_TX_RING_SEND_SIZE]; /* mapped length of the skb   */
+	/* mac80211 already has the status of the skb */
+	DECLARE_BITMAP(tx_status_sent, MAX_TX_RING_SEND_SIZE);
 	u32 tx_vbuflist_idx;              /* idx to empty slot in tx_vbuflist*/
 	struct sk_buff *rx_vbuflist[MAX_NUM_RX_DESC];
 	struct tx_ring_done *ptx_ring_done;
@@ -592,7 +595,6 @@ struct pcie_priv {
 	unsigned int tx_head_room;
 	int txq_limit;
 	int txq_wake_threshold;
-	bool is_tx_schedule;
 	bool is_tx_done_schedule;
 	int recv_limit;
 	bool is_rx_schedule;
@@ -607,6 +609,7 @@ struct pcie_priv {
 	/* new data path */
 	struct pcie_desc_data_ndp desc_data_ndp;
 	int tx_done_cnt;
+	int tx_done_timer_cnt;
 	/* Read by the 88W8964 RX path under RCU. */
 	struct ieee80211_sta __rcu *sta_link[SYSADPT_MAX_STA_SC4 + 1];
 	struct sk_buff_head rx_skb_trace;
@@ -726,7 +729,7 @@ struct acnt_bf_mimo_ctrl_s {/* Accounting Record w/ BF MIMO Control Field Data*/
 	__le64 comp_bf_rep;   /* First 8 bytes of Compressed BF Report        */
 } __packed;
 
-static inline void pcie_tx_add_dma_header(struct mwl_priv *priv,
+static inline int pcie_tx_add_dma_header(struct mwl_priv *priv,
 					 struct sk_buff *skb,
 					 int head_pad,
 					 int tail_pad)
@@ -758,7 +761,10 @@ static inline void pcie_tx_add_dma_header(struct mwl_priv *priv,
 		if (skb_headroom(skb) < needed_room) {
 			wiphy_debug(priv->hw->wiphy, "headroom is short: %d %d",
 				    skb_headroom(skb), needed_room);
-			skb_cow(skb, needed_room);
+			if (skb_cow(skb, needed_room))
+				return -ENOMEM;
+			/* skb_cow() may have moved the data. */
+			wh = (struct ieee80211_hdr *)skb->data;
 		}
 		skb_push(skb, needed_room);
 	}
@@ -784,11 +790,13 @@ static inline void pcie_tx_add_dma_header(struct mwl_priv *priv,
 	 */
 	dma_data->fwlen =
 		cpu_to_le16(skb->len - dma_hdrlen + tail_pad);
+
+	return 0;
 }
 
-static inline void pcie_tx_encapsulate_frame(struct mwl_priv *priv,
-					     struct sk_buff *skb,
-					     struct ieee80211_key_conf *k_conf)
+static inline int pcie_tx_encapsulate_frame(struct mwl_priv *priv,
+					    struct sk_buff *skb,
+					    struct ieee80211_key_conf *k_conf)
 {
 	struct ieee80211_hdr *wh = (struct ieee80211_hdr *)skb->data;
 	int head_pad = 0;
@@ -832,7 +840,7 @@ static inline void pcie_tx_encapsulate_frame(struct mwl_priv *priv,
 		}
 	}
 
-	pcie_tx_add_dma_header(priv, skb, head_pad, data_pad);
+	return pcie_tx_add_dma_header(priv, skb, head_pad, data_pad);
 }
 
 static inline void pcie_tx_prepare_info(struct mwl_priv *priv, u32 rate,

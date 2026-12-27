@@ -514,12 +514,13 @@ void pcie_rx_recv_ndp(unsigned long data)
 	       (rx_cnt < pcie_priv->recv_limit)) {
 recheck:
 		prx_ring_done = &desc->prx_ring_done[rx_done_tail];
-		wmb(); /*Data Memory Barrier*/
 		if (le32_to_cpu(prx_ring_done->user) == 0xdeadbeef) {
 			pcie_priv->recheck_rxringdone++;
 			udelay(1);
 			goto recheck;
 		}
+		/* Read the rest of the entry only after its index. */
+		dma_rmb();
 		buf_idx = le32_to_cpu(prx_ring_done->user) & 0x3fff;
 		prx_ring_done->user = cpu_to_le32(0xdeadbeef);
 		rx_done_tail++;
@@ -647,6 +648,9 @@ next:
 	writel(rx_done_tail, pcie_priv->iobase1 + MACREG_REG_RXDONETAIL);
 	writel(rx_desc_head, pcie_priv->iobase1 + MACREG_REG_RXDESCHEAD);
 
-	pcie_mask_int(pcie_priv, MACREG_A2HRIC_RX_DONE_HEAD_RDY, true);
+	/* Clear the flag first: the interrupt handler ignores an RX interrupt
+	 * while it is set.
+	 */
 	pcie_priv->is_rx_schedule = false;
+	pcie_mask_int(pcie_priv, MACREG_A2HRIC_RX_DONE_HEAD_RDY, true);
 }
