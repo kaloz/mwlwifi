@@ -309,7 +309,8 @@ static inline void pcie_rx_process_amsdu(struct mwl_priv *priv,
 		pad = ((ETH_HLEN + frame_len) % 4) ?
 			(4 - (ETH_HLEN + frame_len) % 4) : 0;
 		len += (ETH_HLEN + frame_len + pad);
-		if (len < skb->len)
+		/* Same check as above: what is left may be padding. */
+		if (len + ETH_HLEN <= skb->len)
 			status->flag |= RX_FLAG_AMSDU_MORE;
 		else
 			status->flag &= ~RX_FLAG_AMSDU_MORE;
