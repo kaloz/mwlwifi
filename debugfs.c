@@ -1227,7 +1227,10 @@ static ssize_t mwl_debugfs_thermal_read(struct file *file,
 	if (!p)
 		return -ENOMEM;
 
-	mwl_fwcmd_get_temp(priv->hw, &priv->temperature);
+	if (mwl_fwcmd_get_temp(priv->hw, &priv->temperature)) {
+		free_page(page);
+		return -EIO;
+	}
 
 	len += scnprintf(p + len, size - len, "quiet period: %d\n",
 			 priv->quiet_period);
