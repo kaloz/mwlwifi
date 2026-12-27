@@ -514,12 +514,13 @@ void pcie_rx_recv_ndp(unsigned long data)
 	       (rx_cnt < pcie_priv->recv_limit)) {
 recheck:
 		prx_ring_done = &desc->prx_ring_done[rx_done_tail];
-		wmb(); /*Data Memory Barrier*/
 		if (le32_to_cpu(prx_ring_done->user) == 0xdeadbeef) {
 			pcie_priv->recheck_rxringdone++;
 			udelay(1);
 			goto recheck;
 		}
+		/* Read the rest of the entry only after its index. */
+		dma_rmb();
 		buf_idx = le32_to_cpu(prx_ring_done->user) & 0x3fff;
 		prx_ring_done->user = cpu_to_le32(0xdeadbeef);
 		rx_done_tail++;
