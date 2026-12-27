@@ -111,7 +111,7 @@ static int pcie_tx_ring_init_ndp(struct mwl_priv *priv)
 	for (i = 0; i < PCIE_NUM_OF_DESC_DATA; i++)
 		skb_queue_head_init(&pcie_priv->txq[i]);
 
-	if (!desc->ptx_ring) {
+	if (desc->ptx_ring) {
 		for (i = 0; i < MAX_NUM_TX_DESC; i++)
 			desc->ptx_ring[i].user = cpu_to_le32(i);
 		desc->tx_desc_busy_cnt = 0;
@@ -217,7 +217,7 @@ static void pcie_tx_ring_free_ndp(struct mwl_priv *priv)
 				  MAX_NUM_TX_RING_DONE_BYTES,
 				  desc->ptx_ring_done,
 				  desc->pphys_tx_ring_done);
-		desc->prx_ring_done = NULL;
+		desc->ptx_ring_done = NULL;
 	}
 
 	if (desc->pacnt_ring) {
@@ -229,6 +229,7 @@ static void pcie_tx_ring_free_ndp(struct mwl_priv *priv)
 	}
 
 	kfree(desc->pacnt_buf);
+	desc->pacnt_buf = NULL;
 }
 
 static inline u32 pcie_tx_set_skb(struct mwl_priv *priv, struct sk_buff *skb,
