@@ -409,6 +409,7 @@ static void mwl_reg_notifier(struct wiphy *wiphy,
 static void mwl_regd_init(struct mwl_priv *priv)
 {
 	u8 region_code;
+	u8 num_channels;
 	int rc;
 	int i;
 
@@ -419,31 +420,40 @@ static void mwl_regd_init(struct mwl_priv *priv)
 		rc = mwl_fwcmd_get_pwr_tbl_sc4(priv->hw,
 					       &priv->device_pwr_tbl[0],
 					       &region_code,
-					       &priv->number_of_channels,
+					       &num_channels,
 					       0);
 	else
 		rc = mwl_fwcmd_get_device_pwr_tbl(priv->hw,
 						  &priv->device_pwr_tbl[0],
 						  &region_code,
-						  &priv->number_of_channels,
+						  &num_channels,
 						  0);
 	if (rc)
 		return;
 
+	if (num_channels > SYSADPT_MAX_NUM_CHANNELS) {
+		wiphy_warn(priv->hw->wiphy,
+			   "firmware power table has %u channels, using %u\n",
+			   num_channels, SYSADPT_MAX_NUM_CHANNELS);
+		num_channels = SYSADPT_MAX_NUM_CHANNELS;
+	}
+	priv->number_of_channels = num_channels;
+
 	priv->forbidden_setting = true;
 
+	/* Every reply carries the channel count again; ignore it. */
 	for (i = 1; i < priv->number_of_channels; i++) {
 		if (priv->chip_type == MWL8964)
 			mwl_fwcmd_get_pwr_tbl_sc4(priv->hw,
 						  &priv->device_pwr_tbl[i],
 						  &region_code,
-						  &priv->number_of_channels,
+						  &num_channels,
 						  i);
 		else
 			mwl_fwcmd_get_device_pwr_tbl(priv->hw,
 						     &priv->device_pwr_tbl[i],
 						     &region_code,
-						     &priv->number_of_channels,
+						     &num_channels,
 						     i);
 	}
 
