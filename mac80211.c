@@ -904,6 +904,19 @@ static int mwl_mac80211_sta_add(struct ieee80211_hw *hw,
 	} else
 		rc = mwl_fwcmd_set_new_stn_add(hw, vif, sta);
 
+	if (rc) {
+		/* mac80211 won't call sta_remove() for a station whose
+		 * sta_add() failed, so undo everything here.
+		 */
+		spin_lock_bh(&priv->sta_lock);
+		list_del(&sta_info->list);
+		spin_unlock_bh(&priv->sta_lock);
+		utils_free_stnid(priv, stnid);
+		if (vif->type == NL80211_IFTYPE_STATION)
+			utils_free_stnid(priv, sta_stnid);
+		return rc;
+	}
+
 	sta_info->link_sta_mode = (vif->type == NL80211_IFTYPE_STATION) &&
 				  (!use_4addr || sta_info->wds_on_authorize);
 	mwl_hif_set_sta_id(hw, sta, sta_info->link_sta_mode, true);
@@ -917,7 +930,7 @@ static int mwl_mac80211_sta_add(struct ieee80211_hw *hw,
 
 	mwl_get_rateinfo(priv, sta->addr, sta_info);
 
-	return rc;
+	return 0;
 }
 
 static void mwl_mac80211_sta_remove(struct ieee80211_hw *hw,
