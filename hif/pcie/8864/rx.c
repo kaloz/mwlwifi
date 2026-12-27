@@ -87,6 +87,7 @@ static int pcie_rx_ring_init(struct mwl_priv *priv)
 
 		for (i = 0; i < PCIE_MAX_NUM_RX_DESC; i++) {
 			rx_hndl = &desc->rx_hndl[i];
+			rx_hndl->pdesc = &desc->prx_ring[i];
 			rx_hndl->psk_buff =
 				dev_alloc_skb(desc->rx_buf_size);
 
@@ -112,6 +113,8 @@ static int pcie_rx_ring_init(struct mwl_priv *priv)
 					     desc->rx_buf_size,
 					     DMA_FROM_DEVICE);
 			if (dma_mapping_error(&(pcie_priv->pdev)->dev, dma)) {
+				dev_kfree_skb_any(rx_hndl->psk_buff);
+				rx_hndl->psk_buff = NULL;
 				wiphy_err(priv->hw->wiphy,
 					  "failed to map pci memory!\n");
 				return -ENOMEM;
@@ -120,7 +123,6 @@ static int pcie_rx_ring_init(struct mwl_priv *priv)
 			val = (u32)desc->pphys_rx_ring +
 			      ((i + 1) * sizeof(struct pcie_rx_desc));
 			desc->prx_ring[i].pphys_next = cpu_to_le32(val);
-			rx_hndl->pdesc = &desc->prx_ring[i];
 			if (i < (PCIE_MAX_NUM_RX_DESC - 1))
 				rx_hndl->pnext = &desc->rx_hndl[i + 1];
 		}
@@ -159,8 +161,6 @@ static void pcie_rx_ring_cleanup(struct mwl_priv *priv)
 					 desc->rx_buf_size,
 					 DMA_FROM_DEVICE);
 
-			dev_kfree_skb_any(rx_hndl->psk_buff);
-
 			wiphy_debug(priv->hw->wiphy,
 				    "unmapped+free'd %i 0x%p 0x%x %i\n",
 				    i, rx_hndl->psk_buff->data,
@@ -168,6 +168,7 @@ static void pcie_rx_ring_cleanup(struct mwl_priv *priv)
 				    rx_hndl->pdesc->pphys_buff_data),
 				    desc->rx_buf_size);
 
+			dev_kfree_skb_any(rx_hndl->psk_buff);
 			rx_hndl->psk_buff = NULL;
 		}
 	}
@@ -192,6 +193,7 @@ static void pcie_rx_ring_free(struct mwl_priv *priv)
 	}
 
 	kfree(desc->rx_hndl);
+	desc->rx_hndl = NULL;
 
 	desc->pnext_rx_hndl = NULL;
 }
