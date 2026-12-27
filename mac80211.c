@@ -811,8 +811,12 @@ static void mwl_mac80211_sta_evict(struct ieee80211_hw *hw, u8 *addr)
 	struct ieee80211_vif *vif;
 	struct mwl_sta *sta_info;
 
-	/* mac80211 can't remove the station while it adds another one. */
+	/* mac80211 can't remove the station while it adds another one, so
+	 * it stays valid without the lock.
+	 */
+	spin_lock_bh(&priv->sta_lock);
 	sta_info = utils_find_sta(priv, addr);
+	spin_unlock_bh(&priv->sta_lock);
 	if (!sta_info || sta_info->mwl_vif->type != NL80211_IFTYPE_AP)
 		return;
 
