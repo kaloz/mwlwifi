@@ -380,8 +380,8 @@ static void mwl_reg_notifier(struct wiphy *wiphy,
 			wiphy_debug(hw->wiphy, "regdomain: %s\n", prop->name);
 			for (i = 0; i < SYSADPT_MAX_NUM_CHANNELS; i++) {
 				struct mwl_tx_pwr_tbl *pwr_tbl;
-				char disp_buf[64];
-				char *disp_ptr;
+				char disp_buf[SYSADPT_TX_POWER_LEVEL_TOTAL * 5 + 1];
+				int disp_len = 0;
 
 				pwr_tbl = &priv->tx_pwr_tbl[i];
 				if (pwr_tbl->channel == 0)
@@ -392,12 +392,13 @@ static void mwl_reg_notifier(struct wiphy *wiphy,
 					    pwr_tbl->setcap,
 					    pwr_tbl->cdd,
 					    pwr_tbl->txantenna2);
-				disp_ptr = disp_buf;
+				disp_buf[0] = '\0';
 				for (j = 0; j < SYSADPT_TX_POWER_LEVEL_TOTAL;
 				     j++) {
-					disp_ptr +=
-						sprintf(disp_ptr, "%x ",
-							pwr_tbl->tx_power[j]);
+					disp_len += scnprintf(disp_buf + disp_len,
+							      sizeof(disp_buf) -
+							      disp_len, "%x ",
+							      pwr_tbl->tx_power[j]);
 				}
 				wiphy_debug(hw->wiphy, "%s\n", disp_buf);
 			}
