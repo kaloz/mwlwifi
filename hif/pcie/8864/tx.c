@@ -262,7 +262,10 @@ static inline void pcie_tx_skb(struct mwl_priv *priv, int desc_num,
 		case WLAN_CIPHER_SUITE_CCMP:   tailpad = 8; break;
 		}
 	}
-	pcie_tx_add_dma_header(priv, tx_skb, 0, tailpad);
+	if (pcie_tx_add_dma_header(priv, tx_skb, 0, tailpad)) {
+		ieee80211_free_txskb(priv->hw, tx_skb);
+		return;
+	}
 
 	tx_hndl = pcie_priv->desc_data[desc_num].pnext_tx_hndl;
 	tx_hndl->psk_buff = tx_skb;

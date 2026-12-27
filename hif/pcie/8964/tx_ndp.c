@@ -677,7 +677,10 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 			}
 		}
 
-		pcie_tx_encapsulate_frame(priv, skb, k_conf);
+		if (pcie_tx_encapsulate_frame(priv, skb, k_conf)) {
+			ieee80211_free_txskb(hw, skb);
+			return;
+		}
 		if (k_conf) {
 			switch (k_conf->cipher) {
 			case WLAN_CIPHER_SUITE_CCMP:
