@@ -1167,7 +1167,6 @@ static void pcie_timer_routine_ndp(struct ieee80211_hw *hw)
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 	int num = SYSADPT_TX_WMM_QUEUES;
-	static int cnt;
 
 	if (!pcie_priv->is_tx_schedule) {
 		while (num--) {
@@ -1179,9 +1178,10 @@ static void pcie_timer_routine_ndp(struct ieee80211_hw *hw)
 		}
 	}
 
-	if ((++cnt * SYSADPT_TIMER_WAKEUP_TIME) >= CHECK_TX_DONE_TIME) {
+	if ((++pcie_priv->tx_done_timer_cnt * SYSADPT_TIMER_WAKEUP_TIME) >=
+	    CHECK_TX_DONE_TIME) {
 		pcie_tx_done_ndp(hw);
-		cnt = 0;
+		pcie_priv->tx_done_timer_cnt = 0;
 	}
 }
 

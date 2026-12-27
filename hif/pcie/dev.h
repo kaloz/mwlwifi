@@ -607,6 +607,7 @@ struct pcie_priv {
 	/* new data path */
 	struct pcie_desc_data_ndp desc_data_ndp;
 	int tx_done_cnt;
+	int tx_done_timer_cnt;
 	/* Read by the 88W8964 RX path under RCU. */
 	struct ieee80211_sta __rcu *sta_link[SYSADPT_MAX_STA_SC4 + 1];
 	struct sk_buff_head rx_skb_trace;
