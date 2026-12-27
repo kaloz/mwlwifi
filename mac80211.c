@@ -1109,21 +1109,21 @@ static int mwl_mac80211_ampdu_action(struct ieee80211_hw *hw,
 	switch (action) {
 	case IEEE80211_AMPDU_RX_START:
 		if (priv->chip_type == MWL8964) {
-			struct mwl_ampdu_stream tmp;
+			struct mwl_ampdu_stream tmp = {};
 
 			tmp.sta = sta;
 			tmp.tid = tid;
 			spin_unlock_bh(&priv->stream_lock);
-			mwl_fwcmd_create_ba(hw, &tmp, vif,
-					    BA_FLAG_DIRECTION_DOWN,
-					    buf_size, params->ssn,
-					    params->amsdu);
+			rc = mwl_fwcmd_create_ba(hw, &tmp, vif,
+						 BA_FLAG_DIRECTION_DOWN,
+						 buf_size, params->ssn,
+						 params->amsdu);
 			spin_lock_bh(&priv->stream_lock);
 		}
 		break;
 	case IEEE80211_AMPDU_RX_STOP:
 		if (priv->chip_type == MWL8964) {
-			struct mwl_ampdu_stream tmp;
+			struct mwl_ampdu_stream tmp = {};
 
 			tmp.sta = sta;
 			tmp.tid = tid;
