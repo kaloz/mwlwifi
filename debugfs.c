@@ -2027,6 +2027,13 @@ static ssize_t mwl_debugfs_core_dump_read(struct file *file, char __user *ubuf,
 	}
 	memcpy(cd, buff, sizeof(*cd));
 
+	if (cd->num_regions > min(MAX_CORE_REGIONS, 16)) {
+		wiphy_err(priv->hw->wiphy, "core dump: %d regions\n",
+			  cd->num_regions);
+		ret = -EIO;
+		goto err;
+	}
+
 	len += scnprintf(p + len, size - len, "Major Version : %d\n",
 			 cd->version_major);
 	len += scnprintf(p + len, size - len, "Minor Version : %d\n",
