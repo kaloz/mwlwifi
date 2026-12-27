@@ -221,14 +221,18 @@ static void dump_tx_hist_su(char *p, int size, int *len, bool su, bool *printed,
 					"%s %10u, %9d, %9d, %9d, %9d, %9d\n",
 					"5.5Mbps             :", cnt, per0,
 					per1, per2, per3, per4);
-				} else {
-					sprintf(title_str,
-						"%-3dMbps             :",
-						g_rate[mcs]);
+				} else if (mcs < ARRAY_SIZE(g_rate)) {
+					scnprintf(title_str, sizeof(title_str),
+						  "%-3dMbps             :",
+						  g_rate[mcs]);
 					*len += scnprintf(p + *len, size - *len,
 					"%s %10u, %9d, %9d, %9d, %9d, %9d\n",
 					title_str, cnt, per0, per1, per2, per3,
 					per4);
+				} else {
+					*len += scnprintf(p + *len, size - *len,
+					"rate id %-3u         : %10u, %9d, %9d, %9d, %9d, %9d\n",
+					mcs, cnt, per0, per1, per2, per3, per4);
 				}
 			} else if (format ==  TX_RATE_FORMAT_11N) {
 				scnprintf(title_str, sizeof(title_str),
