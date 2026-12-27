@@ -354,7 +354,7 @@ static ssize_t mwl_debugfs_info_read(struct file *file, char __user *ubuf,
 	len += scnprintf(p + len, size - len,
 			 "region_code: %d\n", le16_to_cpu(get_hw_spec->region_code));
 	len += scnprintf(p + len, size - len,
-			 "num_wcb: %d\n", le32_to_cpu(get_hw_spec->num_wcb));
+			 "num_wcb: %d\n", le16_to_cpu(get_hw_spec->num_wcb));
 
 	if (priv->chip_type == MWL8864) {
 		len += scnprintf(p + len, size - len,

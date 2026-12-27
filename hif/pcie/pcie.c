@@ -248,7 +248,7 @@ static int pcie_init_8864(struct ieee80211_hw *hw)
 	for (i = 1; i < SYSADPT_TOTAL_TX_QUEUES; i++)
 		set_hw_spec.wcb_base[i] = cpu_to_le32(
 			pcie_priv->desc_data[i].pphys_tx_ring);
-	set_hw_spec.features |= HW_SET_PARMS_FEATURES_HOST_PROBE_RESP;
+	set_hw_spec.features |= cpu_to_le32(HW_SET_PARMS_FEATURES_HOST_PROBE_RESP);
 	set_hw_spec.features |= cpu_to_le32(priv->feature);
 	set_hw_spec.tx_wcb_num_per_queue =
 			cpu_to_le32(PCIE_MAX_NUM_TX_DESC);
@@ -1389,6 +1389,7 @@ static void pcie_process_account(struct ieee80211_hw *hw)
 	struct mwl_sta *sta_info;
 	u16 nf_a, nf_b, nf_c, nf_d;
 	u16 stnid;
+	u32 attempts;
 	u8 type;
 
 	acnt_head = readl(pcie_priv->iobase1 + MACREG_REG_ACNTHEAD);
@@ -1499,16 +1500,17 @@ static void pcie_process_account(struct ieee80211_hw *hw)
 			stnid = le16_to_cpu(acnt_ra->stn_id);
 			if ((stnid > 0) && (stnid <= priv->stnid_num)) {
 				type = acnt_ra->type;
+				attempts = le32_to_cpu(acnt_ra->tx_attempt_cnt);
 				if (type < 2) {
-					if (acnt_ra->tx_attempt_cnt >= 250)
+					if (attempts >= 250)
 						priv->ra_tx_attempt[type][5]++;
-					else if (acnt_ra->tx_attempt_cnt >= 100)
+					else if (attempts >= 100)
 						priv->ra_tx_attempt[type][4]++;
-					else if (acnt_ra->tx_attempt_cnt >= 50)
+					else if (attempts >= 50)
 						priv->ra_tx_attempt[type][3]++;
-					else if (acnt_ra->tx_attempt_cnt >= 15)
+					else if (attempts >= 15)
 						priv->ra_tx_attempt[type][2]++;
-					else if (acnt_ra->tx_attempt_cnt >= 4)
+					else if (attempts >= 4)
 						priv->ra_tx_attempt[type][1]++;
 					else
 						priv->ra_tx_attempt[type][0]++;
