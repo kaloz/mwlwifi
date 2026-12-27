@@ -395,10 +395,11 @@ static inline void pcie_rx_process_slow_data(struct mwl_priv *priv,
 			}
 		}
 
-		if (ieee80211_has_a4(wh->frame_control) && !priv->wds_check) {
+		if (ieee80211_has_a4(wh->frame_control) &&
+		    !READ_ONCE(priv->wds_check)) {
+			WRITE_ONCE(priv->wds_check, true);
 			ether_addr_copy(priv->wds_check_sta, wh->addr2);
 			ieee80211_queue_work(priv->hw, &priv->wds_check_handle);
-			priv->wds_check = true;
 		}
 
 		if (status->flag & RX_FLAG_DECRYPTED) {

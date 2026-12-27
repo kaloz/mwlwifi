@@ -753,7 +753,7 @@ static void mwl_wds_check_handle(struct work_struct *work)
 		spin_unlock_bh(&priv->sta_lock);
 	}
 
-	priv->wds_check = false;
+	WRITE_ONCE(priv->wds_check, false);
 }
 
 static void mwl_chnl_switch_event(struct work_struct *work)
