@@ -381,24 +381,34 @@ static inline void pcie_tx_check_tcp_ack(struct sk_buff *tx_skb,
 {
 	struct iphdr *iph;
 	struct tcphdr *tcph;
+	unsigned int off;
 
-	if (tx_ctrl->flags & TX_CTRL_TYPE_DATA) {
-		iph = (struct iphdr *)(tx_skb->data + tx_ctrl->hdrlen + 8);
-		tcph = (struct tcphdr *)((u8 *)iph + (iph->ihl * 4));
-		if ((iph->protocol == IPPROTO_TCP) &&
-		    (tx_skb->protocol == htons(ETH_P_IP))) {
-			if ((tcph->ack == 1) && (ntohs(iph->tot_len) ==
-			    (iph->ihl * 4 + tcph->doff * 4))) {
-				if (tcph->syn || tcph->fin)
-					return;
+	if (!(tx_ctrl->flags & TX_CTRL_TYPE_DATA) ||
+	    tx_skb->protocol != htons(ETH_P_IP))
+		return;
 
-				tx_ctrl->flags |= TX_CTRL_TCP_ACK;
-				tx_ctrl->tcp_dst_src = ntohs(tcph->source) |
-					(ntohs(tcph->dest) << 16);
-				tx_ctrl->tcp_sn = ntohl(tcph->ack_seq);
-			}
-		}
-	}
+	/* Skip the 802.11 header and the LLC/SNAP header. */
+	off = tx_ctrl->hdrlen + 8;
+	if (skb_headlen(tx_skb) < off + sizeof(*iph))
+		return;
+
+	iph = (struct iphdr *)(tx_skb->data + off);
+	if (iph->protocol != IPPROTO_TCP || iph->ihl < 5)
+		return;
+
+	off += iph->ihl * 4;
+	if (skb_headlen(tx_skb) < off + sizeof(*tcph))
+		return;
+
+	tcph = (struct tcphdr *)(tx_skb->data + off);
+	if (!tcph->ack || tcph->syn || tcph->fin ||
+	    ntohs(iph->tot_len) != iph->ihl * 4 + tcph->doff * 4)
+		return;
+
+	tx_ctrl->flags |= TX_CTRL_TCP_ACK;
+	tx_ctrl->tcp_dst_src = ntohs(tcph->source) |
+		(ntohs(tcph->dest) << 16);
+	tx_ctrl->tcp_sn = ntohl(tcph->ack_seq);
 }
 
 int pcie_tx_init_ndp(struct ieee80211_hw *hw)
