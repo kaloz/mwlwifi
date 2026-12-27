@@ -192,8 +192,7 @@ err:
 	return -EIO;
 }
 
-static int mwl_init_firmware(struct mwl_priv *priv, const char *fw_name,
-			     const char *cal_name, const char *txpwrlmt_name)
+static int mwl_init_firmware(struct mwl_priv *priv, const char *fw_name)
 {
 	int rc = 0;
 
@@ -211,21 +210,6 @@ static int mwl_init_firmware(struct mwl_priv *priv, const char *fw_name,
 		wiphy_err(priv->hw->wiphy,
 			  "cannot download firmware image <%s>\n", fw_name);
 		goto err_download_fw;
-	}
-
-	if (cal_name) {
-		if ((request_firmware((const struct firmware **)&priv->cal_data,
-		     cal_name, priv->dev)) < 0)
-			wiphy_debug(priv->hw->wiphy,
-				    "cannot find calibtration data\n");
-	}
-
-	if (txpwrlmt_name) {
-		if ((request_firmware(
-		     (const struct firmware **)&priv->txpwrlmt_file,
-		     txpwrlmt_name, priv->dev)) < 0)
-			wiphy_debug(priv->hw->wiphy,
-				    "cannot find tx power limit data\n");
 	}
 
 	return rc;
@@ -323,7 +307,7 @@ static void mwl_reg_notifier(struct wiphy *wiphy,
 	priv->dfs_region = request->dfs_region;
 
 #ifdef CONFIG_OF
-	if ((priv->chip_type != MWL8997) && (priv->pwr_node)) {
+	if (priv->pwr_node) {
 		for_each_property_of_node(priv->pwr_node, prop) {
 			if (strcmp(prop->name, "FCC") == 0)
 				fcc_prop = prop;
@@ -496,12 +480,6 @@ static void mwl_set_ht_caps(struct mwl_priv *priv,
 		band->ht_cap.cap |= IEEE80211_HT_CAP_DSSSCCK40;
 	}
 
-	if ((priv->chip_type == MWL8997) &&
-	    (priv->antenna_tx != ANTENNA_TX_1)) {
-		band->ht_cap.cap |= IEEE80211_HT_CAP_TX_STBC;
-		band->ht_cap.cap |= (1 << IEEE80211_HT_CAP_RX_STBC_SHIFT);
-	}
-
 	ieee80211_hw_set(hw, AMPDU_AGGREGATION);
 	ieee80211_hw_set(hw, SUPPORTS_AMSDU_IN_AMPDU);
 	band->ht_cap.ampdu_factor = IEEE80211_HT_MAX_AMPDU_64K;
@@ -549,10 +527,6 @@ static void mwl_set_vht_caps(struct mwl_priv *priv,
 	band->vht_cap.cap |= IEEE80211_VHT_CAP_MAX_A_MPDU_LENGTH_EXPONENT_MASK;
 	band->vht_cap.cap |= IEEE80211_VHT_CAP_RX_ANTENNA_PATTERN;
 	band->vht_cap.cap |= IEEE80211_VHT_CAP_TX_ANTENNA_PATTERN;
-	if (priv->chip_type == MWL8997) {
-		if (priv->antenna_tx != ANTENNA_TX_1)
-			band->vht_cap.cap |= IEEE80211_VHT_CAP_TXSTBC;
-	}
 
 	if (priv->antenna_rx == ANTENNA_RX_1)
 		band->vht_cap.vht_mcs.rx_mcs_map = cpu_to_le16(0xfffe);
@@ -885,10 +859,6 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	priv->wmm_enabled = false;
 	priv->powinited = 0;
 	priv->wds_check = false;
-	if (priv->chip_type == MWL8997)
-		priv->pwr_level = SYSADPT_TX_GRP_PWR_LEVEL_TOTAL;
-	else
-		priv->pwr_level = SYSADPT_TX_POWER_LEVEL_TOTAL;
 	priv->dfs_test = false;
 	priv->csa_active = false;
 	priv->dfs_chirp_count_min = 5;
@@ -963,12 +933,6 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	wiphy_info(hw->wiphy,
 		   "firmware version: 0x%x\n", priv->hw_data.fw_release_num);
 
-	if (priv->chip_type == MWL8997) {
-		mwl_fwcmd_set_cfg_data(hw, 2);
-		mwl_fwcmd_set_txpwrlmt_cfg_data(hw);
-		mwl_fwcmd_get_txpwrlmt_cfg_data(hw);
-	}
-
 	if (priv->chip_type == MWL8964)
 		rc = mwl_fwcmd_get_fw_region_code_sc4(hw,
 						      &priv->fw_region_code);
@@ -980,9 +944,6 @@ static int mwl_wl_init(struct mwl_priv *priv)
 		wiphy_info(hw->wiphy,
 			   "firmware region code: %x\n", priv->fw_region_code);
 	}
-
-	if (priv->chip_type == MWL8997)
-		mwl_fwcmd_dump_otp_data(hw);
 
 	mwl_fwcmd_radio_disable(hw);
 	mwl_fwcmd_rf_antenna(hw, WL_ANTENNATYPE_TX, priv->antenna_tx);
@@ -1165,8 +1126,7 @@ void mwl_free_hw(struct ieee80211_hw *hw)
 	ieee80211_free_hw(hw);
 }
 
-int mwl_init_hw(struct ieee80211_hw *hw, const char *fw_name,
-		const char *cal_name, const char *txpwrlmt_name)
+int mwl_init_hw(struct ieee80211_hw *hw, const char *fw_name)
 {
 	struct mwl_priv *priv = hw->priv;
 	int rc;
@@ -1179,7 +1139,7 @@ int mwl_init_hw(struct ieee80211_hw *hw, const char *fw_name,
 		return -ENOMEM;
 	}
 
-	rc = mwl_init_firmware(priv, fw_name, cal_name, txpwrlmt_name);
+	rc = mwl_init_firmware(priv, fw_name);
 	if (rc) {
 		wiphy_err(hw->wiphy, "fail to initialize firmware\n");
 		return -EIO;

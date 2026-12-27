@@ -30,7 +30,6 @@
 #define PCIE_DRV_VERSION "10.4.11.0"
 
 #define PCIE_MIN_BYTES_HEADROOM   64
-#define PCIE_MIN_TX_HEADROOM_KF2  96
 #define PCIE_NUM_OF_DESC_DATA     SYSADPT_TOTAL_TX_QUEUES
 #define PCIE_AMPDU_QUEUES         4
 #define PCIE_MAX_NUM_TX_DESC      256
@@ -218,6 +217,9 @@ struct pcie_desc_data {
 	u32 rx_desc_read;                  /* FW descriptor read position     */
 	u32 rx_buf_size;                   /* length of the RX buffers        */
 };
+
+#define PCIE_TX_WCB_FLAGS_DONT_ENCRYPT  0x00000001
+#define PCIE_TX_WCB_FLAGS_NO_CCK_RATE   0x00000002
 
 /* DMA header used by firmware and hardware. */
 struct pcie_dma_data {
@@ -517,64 +519,6 @@ struct ndp_rx_counter {
 	u32 mu_pkt_cnt;
 };
 
-/* KF2 - 88W8997 */
-#define PCIE_MAX_TXRX_BD                0x20
-/* PCIE read data pointer for queue 0 and 1 */
-#define PCIE_RD_DATA_PTR_Q0_Q1          0xC1A4  /* 0x8000C1A4          */
-/* PCIE read data pointer for queue 2 and 3 */
-#define PCIE_RD_DATA_PTR_Q2_Q3          0xC1A8  /* 0x8000C1A8          */
-/* PCIE write data pointer for queue 0 and 1 */
-#define PCIE_WR_DATA_PTR_Q0_Q1          0xC174  /* 0x8000C174          */
-/* PCIE write data pointer for queue 2 and 3 */
-#define PCIE_WR_DATA_PTR_Q2_Q3          0xC178  /* 0x8000C178          */
-
-/* TX buffer description read pointer */
-#define REG_TXBD_RDPTR                  PCIE_RD_DATA_PTR_Q0_Q1
-/* TX buffer description write pointer */
-#define REG_TXBD_WRPTR                  PCIE_WR_DATA_PTR_Q0_Q1
-
-#define PCIE_TX_START_PTR               16
-
-#define PCIE_TXBD_MASK                  0x0FFF0000
-#define PCIE_TXBD_WRAP_MASK             0x1FFF0000
-
-#define PCIE_BD_FLAG_RX_ROLLOVER_IND    BIT(12)
-#define PCIE_BD_FLAG_TX_START_PTR       BIT(16)
-#define PCIE_BD_FLAG_TX_ROLLOVER_IND    BIT(28)
-#define PCIE_BD_FLAG_TX2_START_PTR      BIT(0)
-#define PCIE_BD_FLAG_TX2_ROLLOVER_IND   BIT(12)
-
-#define PCIE_BD_FLAG_FIRST_DESC         BIT(0)
-#define PCIE_BD_FLAG_LAST_DESC          BIT(1)
-
-#define PCIE_TX_WCB_FLAGS_DONT_ENCRYPT  0x00000001
-#define PCIE_TX_WCB_FLAGS_NO_CCK_RATE   0x00000002
-
-#define PCIE_TXBD_NOT_FULL(wrptr, rdptr) \
-	(((wrptr & PCIE_TXBD_MASK) != (rdptr & PCIE_TXBD_MASK)) \
-	 || ((wrptr & PCIE_BD_FLAG_TX_ROLLOVER_IND) ==          \
-	     (rdptr & PCIE_BD_FLAG_TX_ROLLOVER_IND)))
-
-struct pcie_data_buf {
-	/* Buffer descriptor flags */
-	__le16 flags;
-	/* Offset of fragment/pkt to start of ip header */
-	__le16 offset;
-	/* Fragment length of the buffer */
-	__le16 frag_len;
-	/* Length of the buffer */
-	__le16 len;
-	/* Physical address of the buffer */
-	__le64 paddr;
-	/* Reserved */
-	__le32 reserved;
-} __packed;
-
-struct pcie_pfu_dma_data {
-	struct pcie_tx_desc tx_desc;
-	struct pcie_dma_data dma_data;
-} __packed;
-
 struct pcie_priv {
 	struct mwl_priv *mwl_priv;
 	struct pci_dev *pdev;
@@ -620,22 +564,6 @@ struct pcie_priv {
 	u32 acnt_busy;
 	u32 acnt_wrap;
 	u32 acnt_drop;
-
-	/* KF2 - 88W8997 */
-	struct firmware *cal_data;
-	/* Write pointer for TXBD ring */
-	u32 txbd_wrptr;
-	/* Shadow copy of TXBD read pointer */
-	u32 txbd_rdptr;
-	/* TXBD ring size */
-	u32 txbd_ring_size;
-	/* Virtual base address of txbd_ring */
-	u8 *txbd_ring_vbase;
-	/* Physical base address of txbd_ring */
-	dma_addr_t txbd_ring_pbase;
-	/* Ring of buffer descriptors for TX */
-	struct pcie_data_buf *txbd_ring[PCIE_MAX_TXRX_BD];
-	struct sk_buff *tx_buf_list[PCIE_MAX_TXRX_BD];
 };
 
 enum { /* Definition of accounting record codes */
@@ -735,15 +663,10 @@ static inline int pcie_tx_add_dma_header(struct mwl_priv *priv,
 					 int tail_pad)
 {
 	struct ieee80211_hdr *wh;
-	int dma_hdrlen;
 	int hdrlen;
 	int reqd_hdrlen;
 	int needed_room;
 	struct pcie_dma_data *dma_data;
-
-	dma_hdrlen = (priv->chip_type == MWL8997) ?
-		sizeof(struct pcie_pfu_dma_data) :
-		sizeof(struct pcie_dma_data);
 
 	/* Add a firmware DMA header; the firmware requires that we
 	 * present a 2-byte payload length followed by a 4-address
@@ -754,7 +677,7 @@ static inline int pcie_tx_add_dma_header(struct mwl_priv *priv,
 
 	hdrlen = ieee80211_hdrlen(wh->frame_control);
 
-	reqd_hdrlen = dma_hdrlen + head_pad;
+	reqd_hdrlen = sizeof(*dma_data) + head_pad;
 
 	if (hdrlen != reqd_hdrlen) {
 		needed_room = reqd_hdrlen - hdrlen;
@@ -772,10 +695,7 @@ static inline int pcie_tx_add_dma_header(struct mwl_priv *priv,
 	if (ieee80211_is_data_qos(wh->frame_control))
 		hdrlen -= IEEE80211_QOS_CTL_LEN;
 
-	if (priv->chip_type == MWL8997)
-		dma_data = &((struct pcie_pfu_dma_data *)skb->data)->dma_data;
-	else
-		dma_data = (struct pcie_dma_data *)skb->data;
+	dma_data = (struct pcie_dma_data *)skb->data;
 
 	if (wh != &dma_data->wh)
 		memmove(&dma_data->wh, wh, hdrlen);
@@ -789,7 +709,7 @@ static inline int pcie_tx_add_dma_header(struct mwl_priv *priv,
 	 * This includes all crypto material including the MIC.
 	 */
 	dma_data->fwlen =
-		cpu_to_le16(skb->len - dma_hdrlen + tail_pad);
+		cpu_to_le16(skb->len - sizeof(*dma_data) + tail_pad);
 
 	return 0;
 }

@@ -322,12 +322,6 @@ void utils_dump_data_info(const char *prefix_str, const void *buf, size_t len)
 		       16, 1, buf, len, true);
 }
 
-void utils_dump_data_debug(const char *prefix_str, const void *buf, size_t len)
-{
-	print_hex_dump(KERN_DEBUG, prefix_str, DUMP_PREFIX_OFFSET,
-		       16, 1, buf, len, true);
-}
-
 bool utils_is_non_amsdu_packet(const void *packet, bool mac80211)
 {
 	const u8 *data = packet;
