@@ -175,6 +175,7 @@ static inline void pcie_tx_skb(struct mwl_priv *priv,
 	struct pcie_dma_data *dma_data;
 	struct ieee80211_hdr *wh;
 	dma_addr_t dma;
+	u32 flags = 0;
 	int tailpad = 0;
 	struct ieee80211_key_conf * k_conf;
 	u32 wrindx;
@@ -201,13 +202,16 @@ static inline void pcie_tx_skb(struct mwl_priv *priv,
 	pfu_dma_data = (struct pcie_pfu_dma_data *)tx_skb->data;
 	tx_desc = &pfu_dma_data->tx_desc;
 	dma_data = &pfu_dma_data->dma_data;
+	/* The descriptor is in the skb headroom, which holds stale data. */
+	memset(tx_desc, 0, sizeof(*tx_desc));
 
 	wh = &dma_data->wh;
 
 	if (tx_info->flags & IEEE80211_TX_INTFL_DONT_ENCRYPT)
-		tx_desc->flags |= PCIE_TX_WCB_FLAGS_DONT_ENCRYPT;
+		flags |= PCIE_TX_WCB_FLAGS_DONT_ENCRYPT;
 	if (tx_info->flags & IEEE80211_TX_CTL_NO_CCK_RATE)
-		tx_desc->flags |= PCIE_TX_WCB_FLAGS_NO_CCK_RATE;
+		flags |= PCIE_TX_WCB_FLAGS_NO_CCK_RATE;
+	tx_desc->flags = cpu_to_le32(flags);
 	tx_desc->tx_priority = tx_ctrl->tx_priority;
 	tx_desc->qos_ctrl = cpu_to_le16(tx_ctrl->qos_ctrl);
 	tx_desc->pkt_len = cpu_to_le16(tx_skb->len);
