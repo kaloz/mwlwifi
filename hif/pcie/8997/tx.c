@@ -42,9 +42,9 @@
 /* Transmission information to transmit a socket buffer. */
 struct pcie_tx_ctrl {
 	void *sta;
-	u8 tx_priority;
-	u8 type;
+	u32 rate;
 	u16 qos_ctrl;
+	u8 tx_priority;
 	u8 xmit_control;
 };
 
@@ -220,7 +220,8 @@ static inline void pcie_tx_skb(struct mwl_priv *priv,
 	tx_desc->pkt_len = cpu_to_le16(tx_skb->len);
 	tx_desc->packet_info = 0;
 	tx_desc->data_rate = 0;
-	tx_desc->type = tx_ctrl->type;
+	tx_desc->type = ieee80211_is_mgmt(wh->frame_control) ?
+		IEEE_TYPE_MANAGEMENT : IEEE_TYPE_DATA;
 	tx_desc->xmit_control = tx_ctrl->xmit_control;
 	tx_desc->sap_pkt_info = 0;
 	tx_desc->pkt_ptr = cpu_to_le32(sizeof(struct pcie_tx_desc));
@@ -381,9 +382,6 @@ static void pcie_pfu_tx_done(struct mwl_priv *priv)
 	struct ieee80211_hdr *wh;
 	struct ieee80211_tx_info *info;
 	struct pcie_tx_ctrl *tx_ctrl;
-	struct ieee80211_sta *sta;
-	struct mwl_sta *sta_info;
-	u32 rate = 0;
 	int hdrlen;
 
 	spin_lock_bh(&pcie_priv->tx_desc_lock);
@@ -421,15 +419,9 @@ static void pcie_pfu_tx_done(struct mwl_priv *priv)
 
 			info = IEEE80211_SKB_CB(done_skb);
 			tx_ctrl = (struct pcie_tx_ctrl *)info->driver_data;
-			sta = (struct ieee80211_sta *)tx_ctrl->sta;
-			if (sta) {
-				sta_info = mwl_dev_get_sta(sta);
-				rate = sta_info->tx_rate_info;
-			}
-
 			if (ieee80211_is_data(wh->frame_control) ||
 			    ieee80211_is_data_qos(wh->frame_control))
-				pcie_tx_prepare_info(priv, rate, info);
+				pcie_tx_prepare_info(priv, tx_ctrl->rate, info);
 			else
 				pcie_tx_prepare_info(priv, 0, info);
 
@@ -463,6 +455,13 @@ int pcie_8997_tx_init(struct ieee80211_hw *hw)
 	struct sk_buff skb;
 	struct ieee80211_tx_info *tx_info = IEEE80211_SKB_CB(&skb);
 	int rc;
+
+	/* The driver data must not reach the vif and the key, which are
+	 * still used while the frame is queued.
+	 */
+	BUILD_BUG_ON(sizeof(struct pcie_tx_ctrl) >
+		     offsetof(struct ieee80211_tx_info, control.vif) -
+		     offsetof(struct ieee80211_tx_info, driver_data));
 
 	if (sizeof(struct pcie_tx_ctrl) >
 	    sizeof(tx_info->driver_data)) {
@@ -762,9 +761,10 @@ void pcie_8997_tx_xmit(struct ieee80211_hw *hw,
 	tx_ctrl = (struct pcie_tx_ctrl *)tx_info->driver_data;
 	tx_ctrl->sta = (void *)sta;
 	tx_ctrl->tx_priority = txpriority;
-	tx_ctrl->type = (mgmtframe ? IEEE_TYPE_MANAGEMENT : IEEE_TYPE_DATA);
 	tx_ctrl->qos_ctrl = qos;
 	tx_ctrl->xmit_control = xmitcontrol;
+	/* The station may be gone by the time the frame completes. */
+	tx_ctrl->rate = sta ? mwl_dev_get_sta(sta)->tx_rate_info : 0;
 
 	if (skb_queue_len(&pcie_priv->txq[index]) > pcie_priv->txq_limit)
 		ieee80211_stop_queue(hw, SYSADPT_TX_WMM_QUEUES - index - 1);
