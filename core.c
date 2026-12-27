@@ -643,7 +643,8 @@ static void mwl_heartbeat_handle(struct work_struct *work)
 static void mwl_watchdog_ba_events(struct work_struct *work)
 {
 	int rc;
-	u8 bitmap = 0, stream_index;
+	u8 bitmap = 0;
+	unsigned int stream_index;
 	struct mwl_ampdu_stream *streams;
 	struct mwl_priv *priv =
 		container_of(work, struct mwl_priv, watchdog_ba_handle);
@@ -665,6 +666,13 @@ static void mwl_watchdog_ba_events(struct work_struct *work)
 			stream_index = bitmap + 3; /** queue 0 is stream 3*/
 
 		if (bitmap != 0xFF) {
+			if (stream_index >= priv->ampdu_num) {
+				spin_unlock_bh(&priv->stream_lock);
+				wiphy_warn(priv->hw->wiphy,
+					   "BA watchdog: bad queue %u\n", bitmap);
+				return;
+			}
+
 			/* Check if the stream is in use before disabling it */
 			streams = &priv->ampdu[stream_index];
 
