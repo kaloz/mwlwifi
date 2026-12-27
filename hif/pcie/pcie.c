@@ -701,14 +701,26 @@ static void pcie_timer_routine(struct ieee80211_hw *hw)
 	spin_unlock_bh(&priv->stream_lock);
 }
 
+static void pcie_tx_purge_queues(struct ieee80211_hw *hw)
+{
+	struct mwl_priv *priv = hw->priv;
+	struct pcie_priv *pcie_priv = priv->hif.priv;
+	int num;
+
+	for (num = 0; num < PCIE_NUM_OF_DESC_DATA; num++)
+		ieee80211_purge_tx_queue(hw, &pcie_priv->txq[num]);
+}
+
 static void pcie_8997_tx_return_pkts(struct ieee80211_hw *hw)
 {
 	pcie_8997_tx_done((unsigned long)hw);
+	pcie_tx_purge_queues(hw);
 }
 
 static void pcie_8864_tx_return_pkts(struct ieee80211_hw *hw)
 {
 	pcie_8864_tx_done((unsigned long)hw);
+	pcie_tx_purge_queues(hw);
 }
 
 static struct device_node *pcie_get_device_node(struct ieee80211_hw *hw)
@@ -1183,17 +1195,12 @@ static void pcie_timer_routine_ndp(struct ieee80211_hw *hw)
 
 static void pcie_tx_return_pkts_ndp(struct ieee80211_hw *hw)
 {
-	struct mwl_priv *priv = hw->priv;
-	struct pcie_priv *pcie_priv = priv->hif.priv;
-	int i;
-
 	pcie_tx_done_ndp(hw);
 
 	/* The firmware returns the frames it holds later, or they are
 	 * dropped on removal. Only the queued ones can be dropped here.
 	 */
-	for (i = 0; i < PCIE_NUM_OF_DESC_DATA; i++)
-		ieee80211_purge_tx_queue(hw, &pcie_priv->txq[i]);
+	pcie_tx_purge_queues(hw);
 }
 
 static void pcie_set_sta_id(struct ieee80211_hw *hw,

@@ -48,6 +48,26 @@ struct pcie_tx_ctrl {
 	u8 xmit_control;
 };
 
+/* Remove the H/W dma header in front of the 802.11 header. */
+static void pcie_tx_remove_dma_header(struct sk_buff *skb, __le16 qos)
+{
+	struct pcie_pfu_dma_data *pfu_dma;
+	struct pcie_dma_data *dma_data;
+	int hdrlen;
+
+	pfu_dma = (struct pcie_pfu_dma_data *)skb->data;
+	dma_data = &pfu_dma->dma_data;
+	hdrlen = ieee80211_hdrlen(dma_data->wh.frame_control);
+	if (ieee80211_is_data_qos(dma_data->wh.frame_control)) {
+		memmove(dma_data->data - hdrlen, &dma_data->wh,
+			hdrlen - IEEE80211_QOS_CTL_LEN);
+		*((__le16 *)(dma_data->data - IEEE80211_QOS_CTL_LEN)) = qos;
+	} else {
+		memmove(dma_data->data - hdrlen, &dma_data->wh, hdrlen);
+	}
+	skb_pull(skb, sizeof(*pfu_dma) - hdrlen);
+}
+
 static int pcie_txbd_ring_create(struct mwl_priv *priv)
 {
 	struct pcie_priv *pcie_priv = priv->hif.priv;
@@ -115,7 +135,7 @@ static void pcie_tx_ring_cleanup(struct mwl_priv *priv)
 	int num;
 
 	for (num = 0; num < PCIE_NUM_OF_DESC_DATA; num++)
-		skb_queue_purge(&pcie_priv->txq[num]);
+		ieee80211_purge_tx_queue(priv->hw, &pcie_priv->txq[num]);
 
 }
 
@@ -124,6 +144,7 @@ static void pcie_txbd_ring_delete(struct mwl_priv *priv)
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 	struct sk_buff *skb;
 	struct pcie_data_buf *data_buf;
+	struct pcie_tx_desc *tx_desc;
 	int num;
 
 	/* The ring has the DMA address and length of the buffers, so
@@ -138,7 +159,9 @@ static void pcie_txbd_ring_delete(struct mwl_priv *priv)
 					 le64_to_cpu(data_buf->paddr),
 					 le16_to_cpu(data_buf->len),
 					 DMA_TO_DEVICE);
-			dev_kfree_skb_any(skb);
+			tx_desc = (struct pcie_tx_desc *)skb->data;
+			pcie_tx_remove_dma_header(skb, tx_desc->qos_ctrl);
+			ieee80211_free_txskb(priv->hw, skb);
 		}
 		pcie_priv->tx_buf_list[num] = NULL;
 		pcie_priv->txbd_ring[num] = NULL;
@@ -230,7 +253,8 @@ static inline void pcie_tx_skb(struct mwl_priv *priv,
 	dma = dma_map_single(&(pcie_priv->pdev)->dev, tx_skb->data,
 			     tx_skb->len, DMA_TO_DEVICE);
 	if (dma_mapping_error(&(pcie_priv->pdev)->dev, dma)) {
-		dev_kfree_skb_any(tx_skb);
+		pcie_tx_remove_dma_header(tx_skb, tx_desc->qos_ctrl);
+		ieee80211_free_txskb(priv->hw, tx_skb);
 		wiphy_err(priv->hw->wiphy,
 			  "failed to map pci memory!\n");
 		return;
@@ -278,6 +302,7 @@ struct sk_buff *pcie_tx_do_amsdu(struct mwl_priv *priv,
 	u16 len;
 	u8 *data;
 	int iv_len = 0;
+	bool first = false;
 
 	sta = (struct ieee80211_sta *)tx_ctrl->sta;
 	sta_info = mwl_dev_get_sta(sta);
@@ -336,6 +361,7 @@ struct sk_buff *pcie_tx_do_amsdu(struct mwl_priv *priv,
 		tx_ctrl->qos_ctrl |= IEEE80211_QOS_CTL_A_MSDU_PRESENT;
 		amsdu_info = IEEE80211_SKB_CB(amsdu->skb);
 		memcpy(amsdu_info, tx_info, sizeof(*tx_info));
+		first = true;
 	} else if (amsdu->pad)
 			skb_put_zero(amsdu->skb, amsdu->pad);
 
@@ -357,7 +383,13 @@ struct sk_buff *pcie_tx_do_amsdu(struct mwl_priv *priv,
 
 	amsdu->num++;
 	amsdu->pad = ((len + ETH_HLEN) % 4) ? (4 - (len + ETH_HLEN) % 4) : 0;
-	dev_kfree_skb_any(tx_skb);
+	/* The status of the first MSDU is reported with the A-MSDU. */
+	if (first) {
+		dev_kfree_skb_any(tx_skb);
+	} else {
+		pcie_tx_prepare_info(priv, 0, tx_info);
+		ieee80211_tx_status_skb(priv->hw, tx_skb);
+	}
 	if (amsdu->num > SYSADPT_AMSDU_FRAGMENT_THRESHOLD) {
 		amsdu->num = 0;
 		spin_unlock_bh(&sta_info->amsdu_lock);
@@ -382,7 +414,6 @@ static void pcie_pfu_tx_done(struct mwl_priv *priv)
 	struct ieee80211_hdr *wh;
 	struct ieee80211_tx_info *info;
 	struct pcie_tx_ctrl *tx_ctrl;
-	int hdrlen;
 
 	spin_lock_bh(&pcie_priv->tx_desc_lock);
 	/* Read the TX ring read pointer set by firmware */
@@ -411,12 +442,6 @@ static void pcie_pfu_tx_done(struct mwl_priv *priv)
 			wmb(); /* memory barrier */
 
 			wh = &dma_data->wh;
-			if (ieee80211_is_nullfunc(wh->frame_control) ||
-			    ieee80211_is_qos_nullfunc(wh->frame_control)) {
-				dev_kfree_skb_any(done_skb);
-				goto next;
-			}
-
 			info = IEEE80211_SKB_CB(done_skb);
 			tx_ctrl = (struct pcie_tx_ctrl *)info->driver_data;
 			if (ieee80211_is_data(wh->frame_control) ||
@@ -425,18 +450,9 @@ static void pcie_pfu_tx_done(struct mwl_priv *priv)
 			else
 				pcie_tx_prepare_info(priv, 0, info);
 
-			/* Remove H/W dma header */
-			hdrlen = ieee80211_hdrlen(
-				dma_data->wh.frame_control);
-			if (ieee80211_is_data_qos(dma_data->wh.frame_control)) {
-				memmove(dma_data->data - hdrlen, &dma_data->wh, hdrlen - IEEE80211_QOS_CTL_LEN);
-				*((__le16 *)(dma_data->data - IEEE80211_QOS_CTL_LEN)) = tx_desc->qos_ctrl;
-			} else
-				memmove(dma_data->data - hdrlen, &dma_data->wh, hdrlen);
-			skb_pull(done_skb, sizeof(*pfu_dma) - hdrlen);
+			pcie_tx_remove_dma_header(done_skb, tx_desc->qos_ctrl);
 			ieee80211_tx_status_skb(priv->hw, done_skb);
 		}
-next:
 		memset(data_buf, 0, sizeof(*data_buf));
 		pcie_priv->tx_buf_list[wrdoneidx] = NULL;
 
@@ -638,7 +654,7 @@ void pcie_8997_tx_xmit(struct ieee80211_hw *hw,
 			if (mwl_vif->is_hw_crypto_enabled) {
 				sta_info = mwl_dev_get_sta(sta);
 				if (!sta_info->is_key_set && !eapol_frame) {
-					dev_kfree_skb_any(skb);
+					ieee80211_free_txskb(hw, skb);
 					return;
 				}
 			}
@@ -709,7 +725,7 @@ void pcie_8997_tx_xmit(struct ieee80211_hw *hw,
 				if (WARN_ON(!(qos &
 					    IEEE80211_QOS_CTL_ACK_POLICY_BLOCKACK))) {
 					spin_unlock_bh(&priv->stream_lock);
-					dev_kfree_skb_any(skb);
+					ieee80211_free_txskb(hw, skb);
 					return;
 				}
 
@@ -740,7 +756,7 @@ void pcie_8997_tx_xmit(struct ieee80211_hw *hw,
 				wiphy_warn(hw->wiphy,
 					   "can't send packet during ADDBA\n");
 				spin_unlock_bh(&priv->stream_lock);
-				dev_kfree_skb_any(skb);
+				ieee80211_free_txskb(hw, skb);
 				return;
 			}
 		} else {
@@ -798,19 +814,23 @@ void pcie_8997_tx_del_pkts_via_vif(struct ieee80211_hw *hw,
 	int num;
 	struct sk_buff *skb, *tmp;
 	struct ieee80211_tx_info *tx_info;
+	struct sk_buff_head free_list;
 	unsigned long flags;
 
+	skb_queue_head_init(&free_list);
 	for (num = 0; num < PCIE_NUM_OF_DESC_DATA; num++) {
 		spin_lock_irqsave(&pcie_priv->txq[num].lock, flags);
 		skb_queue_walk_safe(&pcie_priv->txq[num], skb, tmp) {
 			tx_info = IEEE80211_SKB_CB(skb);
 			if (tx_info->control.vif == vif) {
 				__skb_unlink(skb, &pcie_priv->txq[num]);
-				dev_kfree_skb_any(skb);
+				__skb_queue_tail(&free_list, skb);
 			}
 		}
 		spin_unlock_irqrestore(&pcie_priv->txq[num].lock, flags);
 	}
+
+	ieee80211_purge_tx_queue(hw, &free_list);
 }
 
 void pcie_8997_tx_del_pkts_via_sta(struct ieee80211_hw *hw,
@@ -822,8 +842,10 @@ void pcie_8997_tx_del_pkts_via_sta(struct ieee80211_hw *hw,
 	struct sk_buff *skb, *tmp;
 	struct ieee80211_tx_info *tx_info;
 	struct pcie_tx_ctrl *tx_ctrl;
+	struct sk_buff_head free_list;
 	unsigned long flags;
 
+	skb_queue_head_init(&free_list);
 	for (num = 0; num < PCIE_NUM_OF_DESC_DATA; num++) {
 		spin_lock_irqsave(&pcie_priv->txq[num].lock, flags);
 		skb_queue_walk_safe(&pcie_priv->txq[num], skb, tmp) {
@@ -831,11 +853,13 @@ void pcie_8997_tx_del_pkts_via_sta(struct ieee80211_hw *hw,
 			tx_ctrl = (struct pcie_tx_ctrl *)tx_info->driver_data;
 			if (tx_ctrl->sta == sta) {
 				__skb_unlink(skb, &pcie_priv->txq[num]);
-				dev_kfree_skb_any(skb);
+				__skb_queue_tail(&free_list, skb);
 			}
 		}
 		spin_unlock_irqrestore(&pcie_priv->txq[num].lock, flags);
 	}
+
+	ieee80211_purge_tx_queue(hw, &free_list);
 }
 
 void pcie_8997_tx_del_ampdu_pkts(struct ieee80211_hw *hw,
@@ -846,18 +870,22 @@ void pcie_8997_tx_del_ampdu_pkts(struct ieee80211_hw *hw,
 	struct sk_buff *skb, *tmp;
 	struct ieee80211_tx_info *tx_info;
 	struct pcie_tx_ctrl *tx_ctrl;
+	struct sk_buff_head free_list;
 	unsigned long flags;
 
+	skb_queue_head_init(&free_list);
 	spin_lock_irqsave(&pcie_priv->txq[desc_num].lock, flags);
 	skb_queue_walk_safe(&pcie_priv->txq[desc_num], skb, tmp) {
 		tx_info = IEEE80211_SKB_CB(skb);
 		tx_ctrl = (struct pcie_tx_ctrl *)tx_info->driver_data;
 		if (tx_ctrl->sta == sta) {
 			__skb_unlink(skb, &pcie_priv->txq[desc_num]);
-			dev_kfree_skb_any(skb);
+			__skb_queue_tail(&free_list, skb);
 		}
 	}
 	spin_unlock_irqrestore(&pcie_priv->txq[desc_num].lock, flags);
+
+	ieee80211_purge_tx_queue(hw, &free_list);
 }
 
 void pcie_8997_tx_del_sta_amsdu_pkts(struct ieee80211_hw *hw,
@@ -873,7 +901,7 @@ void pcie_8997_tx_del_sta_amsdu_pkts(struct ieee80211_hw *hw,
 		if (amsdu_frag->num) {
 			amsdu_frag->num = 0;
 			if (amsdu_frag->skb)
-				dev_kfree_skb_any(amsdu_frag->skb);
+				ieee80211_free_txskb(hw, amsdu_frag->skb);
 		}
 	}
 	spin_unlock_bh(&sta_info->amsdu_lock);
