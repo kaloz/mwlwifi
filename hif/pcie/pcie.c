@@ -1183,7 +1183,17 @@ static void pcie_timer_routine_ndp(struct ieee80211_hw *hw)
 
 static void pcie_tx_return_pkts_ndp(struct ieee80211_hw *hw)
 {
+	struct mwl_priv *priv = hw->priv;
+	struct pcie_priv *pcie_priv = priv->hif.priv;
+	int i;
+
 	pcie_tx_done_ndp(hw);
+
+	/* The firmware returns the frames it holds later, or they are
+	 * dropped on removal. Only the queued ones can be dropped here.
+	 */
+	for (i = 0; i < PCIE_NUM_OF_DESC_DATA; i++)
+		ieee80211_purge_tx_queue(hw, &pcie_priv->txq[i]);
 }
 
 static void pcie_set_sta_id(struct ieee80211_hw *hw,
