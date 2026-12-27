@@ -642,16 +642,18 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 			}
 		}
 
-		/* The firmware reports no ACK status, and returns
-		 * deauth/disassoc frames only seconds after they were queued,
-		 * so report the status of a copy right away. A late deauth
-		 * status made hostapd remove a client that had reconnected in
-		 * the meantime.
+		/* The firmware reports no ACK status, and can hold on to
+		 * probe responses for minutes and to deauth/disassoc frames
+		 * for seconds, so report the status of a copy right away. A
+		 * late deauth status made hostapd remove a client that had
+		 * reconnected in the meantime.
 		 */
 		if (ieee80211_is_deauth(wh->frame_control) ||
 		    ieee80211_is_disassoc(wh->frame_control) ||
 		    ieee80211_is_assoc_resp(wh->frame_control) ||
-		    ieee80211_is_reassoc_resp(wh->frame_control)) {
+		    ieee80211_is_reassoc_resp(wh->frame_control) ||
+		    (ieee80211_is_probe_resp(wh->frame_control) &&
+		     (tx_info->flags & IEEE80211_TX_CTL_REQ_TX_STATUS))) {
 			struct sk_buff *ack_skb;
 			struct ieee80211_tx_info *ack_info;
 
