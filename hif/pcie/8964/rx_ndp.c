@@ -647,6 +647,9 @@ next:
 	writel(rx_done_tail, pcie_priv->iobase1 + MACREG_REG_RXDONETAIL);
 	writel(rx_desc_head, pcie_priv->iobase1 + MACREG_REG_RXDESCHEAD);
 
-	pcie_mask_int(pcie_priv, MACREG_A2HRIC_RX_DONE_HEAD_RDY, true);
+	/* Clear the flag first: the interrupt handler ignores an RX interrupt
+	 * while it is set.
+	 */
 	pcie_priv->is_rx_schedule = false;
+	pcie_mask_int(pcie_priv, MACREG_A2HRIC_RX_DONE_HEAD_RDY, true);
 }
