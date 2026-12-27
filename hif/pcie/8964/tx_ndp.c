@@ -136,11 +136,12 @@ static void pcie_tx_ring_cleanup_ndp(struct mwl_priv *priv)
 		if (tx_skb) {
 			dma_unmap_single(&(pcie_priv->pdev)->dev,
 					 desc->pphys_tx_buflist[i],
-					 tx_skb->len,
+					 desc->tx_buflen[i],
 					 DMA_TO_DEVICE);
 			dev_kfree_skb_any(tx_skb);
 			desc->pphys_tx_buflist[i] = 0;
 			desc->tx_vbuflist[i] = NULL;
+			__clear_bit(i, desc->tx_status_sent);
 		}
 	}
 	desc->tx_sent_tail = 0;
@@ -212,6 +213,7 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 	struct ieee80211_hdr *wh;
 	u32 ctrl = 0;
 	dma_addr_t dma;
+	u32 index;
 
 	spin_lock_bh(&pcie_priv->tx_desc_lock);
 
@@ -298,14 +300,18 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 
 	pnext_tx_desc->data = cpu_to_le32(dma);
 	pnext_tx_desc->ctrl = cpu_to_le32(ctrl);
-	pnext_tx_desc->user = cpu_to_le32(pcie_tx_set_skb(priv, tx_skb, dma));
+	index = pcie_tx_set_skb(priv, tx_skb, dma);
+	desc->tx_buflen[index] = tx_skb->len;
+	pnext_tx_desc->user = cpu_to_le32(index);
 
-	if ((tx_ctrl->flags & TX_CTRL_TYPE_DATA) &&
-	    (tx_ctrl->rate != 0)) {
+	if (tx_ctrl->flags & TX_CTRL_STATUS_SENT) {
+		__set_bit(index, desc->tx_status_sent);
+	} else if ((tx_ctrl->flags & TX_CTRL_TYPE_DATA) &&
+		   (tx_ctrl->rate != 0)) {
+		__set_bit(index, desc->tx_status_sent);
 		skb_push(tx_skb, tx_ctrl->hdrlen);
 		skb_get(tx_skb);
 		pcie_tx_prepare_info(priv, tx_ctrl->rate, tx_info);
-		tx_ctrl->flags |= TX_CTRL_TYPE_DATA;
 		ieee80211_tx_status_skb(priv->hw, tx_skb);
 	}
 
@@ -474,10 +480,18 @@ void pcie_tx_done_ndp(struct ieee80211_hw *hw)
 		}
 		dma_unmap_single(&(pcie_priv->pdev)->dev,
 				 desc->pphys_tx_buflist[index],
-				 skb->len,
+				 desc->tx_buflen[index],
 				 DMA_TO_DEVICE);
 		desc->pphys_tx_buflist[index] = 0;
 		desc->tx_vbuflist[index] = NULL;
+
+		/* The status of this frame, or of a copy of it, has already
+		 * been reported. What is left is the driver's reference.
+		 */
+		if (__test_and_clear_bit(index, desc->tx_status_sent)) {
+			dev_kfree_skb_any(skb);
+			goto bypass_ack;
+		}
 
 		tx_info = IEEE80211_SKB_CB(skb);
 		tx_ctrl = (struct pcie_tx_ctrl_ndp *)
@@ -492,11 +506,6 @@ void pcie_tx_done_ndp(struct ieee80211_hw *hw)
 
 			/* Remove H/W dma header */
 			dma_data = (struct pcie_dma_data *)skb->data;
-
-			if (tx_ctrl->flags & TX_CTRL_STATUS_SENT) {
-				dev_kfree_skb_any(skb);
-				goto bypass_ack;
-			}
 			hdrlen = ieee80211_hdrlen(
 				dma_data->wh.frame_control);
 			if (ieee80211_is_qos_nullfunc(dma_data->wh.frame_control) ||
