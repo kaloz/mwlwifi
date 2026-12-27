@@ -153,6 +153,9 @@ int mwl_fwcmd_bss_start(struct ieee80211_hw *hw,
 int mwl_fwcmd_set_beacon(struct ieee80211_hw *hw,
 			 struct ieee80211_vif *vif, u8 *beacon, int len);
 
+int mwl_fwcmd_update_beacon(struct ieee80211_hw *hw,
+			    struct ieee80211_vif *vif, u8 *beacon, int len);
+
 int mwl_fwcmd_set_new_stn_add(struct ieee80211_hw *hw,
 			      struct ieee80211_vif *vif,
 			      struct ieee80211_sta *sta);
@@ -162,7 +165,7 @@ int mwl_fwcmd_set_new_stn_add_sc4(struct ieee80211_hw *hw,
 				  struct ieee80211_sta *sta,
 				  u32 wds);
 
-int mwl_fwcmd_set_new_stn_wds_sc4(struct ieee80211_hw *hw, u8 *addr);
+int mwl_fwcmd_set_new_stn_wds_sc4(struct ieee80211_hw *hw, u8 macid, u8 *addr);
 
 int mwl_fwcmd_set_new_stn_add_self(struct ieee80211_hw *hw,
 				   struct ieee80211_vif *vif);

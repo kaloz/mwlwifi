@@ -445,8 +445,6 @@ next:
 				PCIE_BD_FLAG_TX_ROLLOVER_IND);
 	}
 	spin_unlock_bh(&pcie_priv->tx_desc_lock);
-
-	tasklet_schedule(&pcie_priv->tx_task);
 }
 
 int pcie_8997_tx_init(struct ieee80211_hw *hw)
@@ -496,6 +494,9 @@ void pcie_8997_tx_skbs(unsigned long data)
 	struct sk_buff *tx_skb;
 	struct mwl_amsdu_frag *amsdu_frag;
 	struct mwl_sta *sta_info;
+
+	if (pcie_priv->data_tasks_killed)
+		return;
 
 	spin_lock_bh(&pcie_priv->tx_desc_lock);
 	while (num--) {
@@ -553,6 +554,7 @@ void pcie_8997_tx_skbs(unsigned long data)
 	spin_unlock_bh(&pcie_priv->tx_desc_lock);
 }
 
+/* Called while the tasklets are disabled; does not schedule them. */
 void pcie_8997_tx_done(unsigned long data)
 {
 	struct ieee80211_hw *hw = (struct ieee80211_hw *)data;
@@ -565,8 +567,13 @@ void pcie_8997_tx_done_task(unsigned long data)
 {
        struct ieee80211_hw *hw = (struct ieee80211_hw *)data;
        struct mwl_priv *priv = hw->priv;
+       struct pcie_priv *pcie_priv = priv->hif.priv;
+
+       if (pcie_priv->data_tasks_killed)
+	       return;
 
        pcie_pfu_tx_done(priv);
+       tasklet_schedule(&pcie_priv->tx_task);
 	priv->hif.ops->irq_enable(hw);
 }
 

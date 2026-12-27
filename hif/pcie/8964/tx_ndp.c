@@ -395,6 +395,9 @@ void pcie_tx_skbs_ndp(unsigned long data)
 	struct sk_buff *tx_skb;
 	int rc;
 
+	if (pcie_priv->data_tasks_killed)
+		return;
+
 	while (num--) {
 		while (skb_queue_len(&pcie_priv->txq[num]) > 0) {
 			if (pcie_priv->desc_data_ndp.tx_desc_busy_cnt >=
