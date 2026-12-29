@@ -2601,6 +2601,31 @@ int mwl_fwcmd_encryption_remove_key(struct ieee80211_hw *hw,
 	return 0;
 }
 
+static bool soft_ampdu = true;
+module_param(soft_ampdu, bool, 0644);
+MODULE_PARM_DESC(soft_ampdu, "88W8864, 2.4 GHz access point: the open firmware resends the lost frames of slow stations, not the chip (new sessions only, default on)");
+
+/* When a frame of an aggregate is lost several times, the chip sends a
+ * BlockAckReq that makes the station give it up. TCP takes that for
+ * congestion, and a distant station gets next to nothing beside a near one.
+ * The open firmware can send the missing frames again itself, without any
+ * BlockAckReq, for two sessions at a time. It is slower than the chip for a
+ * station above 75 Mbit/s, which it leaves to the chip, and it costs some
+ * load on the host. Other firmwares ignore the flag.
+ */
+static u32 mwl_fwcmd_ba_soft_retry(struct ieee80211_hw *hw,
+				   struct ieee80211_vif *vif)
+{
+	struct mwl_priv *priv = hw->priv;
+
+	if (!READ_ONCE(soft_ampdu) || priv->chip_type != MWL8864 ||
+	    vif->type != NL80211_IFTYPE_AP ||
+	    hw->conf.chandef.chan->band != NL80211_BAND_2GHZ)
+		return 0;
+
+	return BA_FLAG_SOFT_RETRY;
+}
+
 int mwl_fwcmd_check_ba(struct ieee80211_hw *hw,
 		       struct mwl_ampdu_stream *stream,
 		       struct ieee80211_vif *vif,
@@ -2630,7 +2655,8 @@ int mwl_fwcmd_check_ba(struct ieee80211_hw *hw,
 	ba_type = BA_FLAG_IMMEDIATE_TYPE;
 	ba_direction = direction;
 	ba_flags = FIELD_PREP(BA_TYPE_MASK, ba_type) |
-		FIELD_PREP(BA_DIRECTION_MASK, ba_direction);
+		FIELD_PREP(BA_DIRECTION_MASK, ba_direction) |
+		mwl_fwcmd_ba_soft_retry(hw, vif);
 	pcmd->ba_info.create_params.flags = cpu_to_le32(ba_flags);
 	pcmd->ba_info.create_params.queue_id = stream->idx;
 
@@ -2680,7 +2706,8 @@ int mwl_fwcmd_create_ba(struct ieee80211_hw *hw,
 	} else {
 		ba_type = BA_FLAG_IMMEDIATE_TYPE;
 		ba_flags = FIELD_PREP(BA_TYPE_MASK, ba_type) |
-			FIELD_PREP(BA_DIRECTION_MASK, ba_direction);
+			FIELD_PREP(BA_DIRECTION_MASK, ba_direction) |
+			mwl_fwcmd_ba_soft_retry(hw, vif);
 	}
 	pcmd->ba_info.create_params.flags = cpu_to_le32(ba_flags);
 	pcmd->ba_info.create_params.queue_id = stream->idx;

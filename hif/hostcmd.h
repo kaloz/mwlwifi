@@ -873,6 +873,10 @@ struct hostcmd_cmd_set_key {
 /* HOSTCMD_CMD_BASTREAM */
 #define BA_TYPE_MASK           BIT(0)
 #define BA_DIRECTION_MASK      GENMASK(3, 1)
+/* 88W8864, open firmware only: the firmware sends the lost frames again,
+ * not the chip
+ */
+#define BA_FLAG_SOFT_RETRY     BIT(31)
 
 #define BA_TYPE_MASK_NDP       GENMASK(1, 0)
 #define BA_DIRECTION_MASK_NDP  GENMASK(4, 2)
