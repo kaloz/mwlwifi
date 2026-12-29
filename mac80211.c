@@ -624,6 +624,7 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 	struct mwl_sta *sta_info;
 	struct mwl_priv *priv=hw->priv;
 	int rc = 0;
+	bool group_key;
 	u8 encr_type;
 	u8 *addr;
 	u8 *kept;
@@ -648,6 +649,8 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 		return 0;
 
 	kept = mwl_mac80211_kept_key(priv, vif, sta, key);
+	group_key = !kept && !sta && key->cipher != WLAN_CIPHER_SUITE_WEP40 &&
+		    key->cipher != WLAN_CIPHER_SUITE_WEP104;
 
 	if (cmd_param == SET_KEY) {
 		switch (key->cipher) {
@@ -697,7 +700,9 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 		/* This command also puts the packet number back to 0. While the
 		 * old key is in use, that would use its numbers twice.
 		 */
-		if (!kept || *kept != encr_type) {
+		if (!(kept && *kept == encr_type) &&
+		    !(group_key && mwl_vif->group_key &&
+		      mwl_vif->group_key->cipher == key->cipher)) {
 			rc = mwl_fwcmd_update_encryption_enable(hw, vif, addr,
 								encr_type);
 			if (rc)
@@ -709,12 +714,26 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 
 		if (kept)
 			*kept = encr_type;
+		if (group_key)
+			mwl_vif->group_key = key;
 		mwl_vif->is_hw_crypto_enabled = true;
 		if (sta) {
 			sta_info = mwl_dev_get_sta(sta);
 			sta_info->is_key_set = true;
 		}
 	} else {
+		/* The firmware has one group key per BSS and removes it
+		 * whatever the key index. When a group key is renewed,
+		 * mac80211 first removes the old key with the same index,
+		 * which the firmware has already replaced. Passing that on
+		 * would remove the key in use.
+		 */
+		if (group_key) {
+			if (mwl_vif->group_key != key)
+				goto out;
+			mwl_vif->group_key = NULL;
+		}
+
 		if (!kept)
 			rc = mwl_fwcmd_encryption_remove_key(hw, vif, addr, key);
 		/* Group keys come and go with rekeying while the pairwise key
