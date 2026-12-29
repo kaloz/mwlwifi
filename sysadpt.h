@@ -36,8 +36,6 @@
 
 #define SYSADPT_TX_POWER_LEVEL_TOTAL   16  /* SC3 */
 
-#define SYSADPT_TX_GRP_PWR_LEVEL_TOTAL 28  /* KF2 */
-
 #define SYSADPT_TX_PWR_LEVEL_TOTAL_SC4 32  /* SC4 */
 
 #define SYSADPT_TX_WMM_QUEUES          4
@@ -80,9 +78,5 @@
 #define SYSADPT_TIMER_WAKEUP_TIME      10 /* ms */
 
 #define SYSADPT_TIMER_AMPDU_KEEPALIVE  (600 * HZ) /* 600 s */
-
-#define SYSADPT_OTP_BUF_SIZE           (256*8) /* 256 lines * 8 bytes */
-
-#define SYSADPT_TXPWRLMT_CFG_BUF_SIZE  (3650)
 
 #endif /* _SYSADPT_H_ */

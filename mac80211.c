@@ -135,11 +135,6 @@ static int mwl_mac80211_start(struct ieee80211_hw *hw)
 	rc = mwl_fwcmd_set_optimization_level(hw, priv->optimization_level);
 	if (rc)
 		goto fwcmd_fail;
-	if (priv->chip_type == MWL8997) {
-		rc = mwl_fwcmd_config_EDMACCtrl(hw, 0);
-		if (rc)
-			goto fwcmd_fail;
-	}
 	if (priv->chip_type == MWL8964) {
 		rc = mwl_fwcmd_newdp_dmathread_start(hw);
 		if (rc)
@@ -230,12 +225,10 @@ static int mwl_mac80211_add_interface(struct ieee80211_hw *hw,
 
 	switch (vif->type) {
 	case NL80211_IFTYPE_AP:
-	case NL80211_IFTYPE_MESH_POINT:
-		if (vif->type == NL80211_IFTYPE_MESH_POINT)
-			if (priv->chip_type != MWL8997)
-				return -EPERM;
 		macids_supported = priv->ap_macids_supported;
 		break;
+	case NL80211_IFTYPE_MESH_POINT:
+		return -EPERM;
 	case NL80211_IFTYPE_STATION:
 		macids_supported = priv->sta_macids_supported;
 		break;
@@ -421,12 +414,8 @@ static void mwl_mac80211_bss_info_changed_sta(struct ieee80211_hw *hw,
 
 	if (changed & BSS_CHANGED_ERP_SLOT) {
 		if (priv->use_short_slot != vif->bss_conf.use_short_slot) {
-			if (priv->chip_type == MWL8997)
-				mwl_fwcmd_set_slot_time_mwl8997(hw,
-							vif->bss_conf.use_short_slot);
-			else
-				mwl_fwcmd_set_slot_time(hw,
-							vif->bss_conf.use_short_slot);
+			mwl_fwcmd_set_slot_time(hw,
+						vif->bss_conf.use_short_slot);
 			priv->use_short_slot = vif->bss_conf.use_short_slot;
 		}
 	}
@@ -490,12 +479,8 @@ static void mwl_mac80211_bss_info_changed_ap(struct ieee80211_hw *hw,
 
 	if (changed & BSS_CHANGED_ERP_SLOT) {
 		if (priv->use_short_slot != vif->bss_conf.use_short_slot) {
-			if (priv->chip_type == MWL8997)
-				mwl_fwcmd_set_slot_time_mwl8997(hw,
-							vif->bss_conf.use_short_slot);
-			else
-				mwl_fwcmd_set_slot_time(hw,
-							vif->bss_conf.use_short_slot);
+			mwl_fwcmd_set_slot_time(hw,
+						vif->bss_conf.use_short_slot);
 			priv->use_short_slot = vif->bss_conf.use_short_slot;
 		}
 	}
@@ -857,8 +842,7 @@ static int mwl_mac80211_sta_add(struct ieee80211_hw *hw,
 	if (vif->type == NL80211_IFTYPE_STATION)
 		sta->aid = 1;
 	mwl_vif = mwl_dev_get_vif(vif);
-	if ((priv->chip_type == MWL8964 || priv->chip_type == MWL8864) &&
-	    vif->type == NL80211_IFTYPE_AP)
+	if (vif->type == NL80211_IFTYPE_AP)
 		mwl_mac80211_sta_evict(hw, sta->addr);
 	stnid = utils_assign_stnid(priv, mwl_vif->macid, sta->aid);
 	if (!stnid)

@@ -169,9 +169,8 @@ int pcie_download_firmware(struct ieee80211_hw *hw)
 	 */
 	wiphy_debug(hw->wiphy, "fw download start\n");
 
-	if (priv->chip_type != MWL8997)
-		/* Disable PFU before FWDL */
-		writel(0x100, pcie_priv->iobase1 + 0xE0E4);
+	/* Disable PFU before FWDL */
+	writel(0x100, pcie_priv->iobase1 + 0xE0E4);
 
 	/* make sure SCRATCH2 C40 is clear, in case we are too quick */
 	while (readl(pcie_priv->iobase1 + 0xc40) == 0)
