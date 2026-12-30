@@ -1664,8 +1664,11 @@ static int pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		goto err_alloc_pci_resource;
 
 	rc = mwl_init_hw(hw, pcie_chip_tbl[priv->chip_type].fw_image);
-	if (rc)
+	if (rc) {
+		if (rc == -EPROBE_DEFER)
+			goto err_alloc_pci_resource;
 		goto err_wl_init;
+	}
 
 	vendor_cmd_basic_event(hw->wiphy, MWL_VENDOR_EVENT_DRIVER_READY);
 
