@@ -231,6 +231,7 @@ static void mwl_process_of_dts(struct mwl_priv *priv)
 #ifdef CONFIG_OF
 	struct property *prop;
 	u32 chainmask[2];
+	bool legacy_dt = true;
 
 	/* of_find_node_by_name() drops a reference on the node it starts
 	 * from, so take one for it.
@@ -238,6 +239,10 @@ static void mwl_process_of_dts(struct mwl_priv *priv)
 	priv->dt_node =
 		of_find_node_by_name(of_node_get(mwl_hif_device_node(priv->hw)),
 				     "mwlwifi");
+	if (!priv->dt_node && priv->dev) {
+		priv->dt_node = of_node_get(dev_of_node(priv->dev));
+		legacy_dt = false;
+	}
 	if (!priv->dt_node)
 		return;
 
@@ -263,8 +268,12 @@ static void mwl_process_of_dts(struct mwl_priv *priv)
 			priv->antenna_rx = ANTENNA_RX_3;
 	}
 
-	priv->pwr_node = of_find_node_by_name(of_node_get(priv->dt_node),
-					      "marvell,powertable");
+	if (legacy_dt)
+		priv->pwr_node = of_find_node_by_name(of_node_get(priv->dt_node),
+						      "marvell,powertable");
+	else
+		priv->pwr_node = of_get_child_by_name(priv->dt_node,
+						      "marvell,powertable");
 #endif
 }
 
@@ -569,6 +578,18 @@ static void mwl_set_vht_caps(struct mwl_priv *priv,
 	}
 }
 
+static bool mwl_band_has_available_channels(const struct ieee80211_supported_band *sband)
+{
+	int i;
+
+	for (i = 0; i < sband->n_channels; i++) {
+		if (!(sband->channels[i].flags & IEEE80211_CHAN_DISABLED))
+			return true;
+	}
+
+	return false;
+}
+
 static void mwl_set_caps(struct mwl_priv *priv)
 {
 	struct ieee80211_hw *hw;
@@ -617,6 +638,18 @@ static void mwl_set_caps(struct mwl_priv *priv)
 		mwl_set_vht_caps(priv, &priv->band_50);
 
 		hw->wiphy->bands[NL80211_BAND_5GHZ] = &priv->band_50;
+	}
+
+	wiphy_read_of_freq_limits(hw->wiphy);
+	if (hw->wiphy->bands[NL80211_BAND_2GHZ] &&
+	    !mwl_band_has_available_channels(&priv->band_24)) {
+		hw->wiphy->bands[NL80211_BAND_2GHZ] = NULL;
+		priv->disable_2g = true;
+	}
+	if (hw->wiphy->bands[NL80211_BAND_5GHZ] &&
+	    !mwl_band_has_available_channels(&priv->band_50)) {
+		hw->wiphy->bands[NL80211_BAND_5GHZ] = NULL;
+		priv->disable_5g = true;
 	}
 }
 

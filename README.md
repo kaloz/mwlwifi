@@ -37,14 +37,21 @@ mac80211 driver for the Marvell 88W8x64 802.11ac chip
 
 * WiFi device does not use HT rates when using TKIP as the encryption cipher. If you want to have good performance, please use AES only.
 
-* DTS parameters for mwlwifi driver (pcie@X,0):
+* DTS parameters for mwlwifi driver (`mwlwifi` child node under `pcie@X,0`, or standard PCI child node such as `wifi@0,0` with `reg = <0x0000 0 0 0 0>;`):
     ```sh
-    #Disable 2g band
+    #Limit allowed frequency range in kHz (standard cfg80211 binding; bands left without enabled channels are not registered)
+    ieee80211-freq-limit = <5170000 5835000>;
+
+    #Disable 2g band (legacy vendor property)
     marvell,2ghz = <0>;
 
-    #Disable 5g band
+    #Disable 5g band (legacy vendor property)
     marvell,5ghz = <0>;
     
+    #Override permanent MAC address from DT or NVMEM cell (mac-address, local-mac-address, or nvmem-cells / nvmem-cell-names = "mac-address")
+    nvmem-cells = <&macaddr_eeprom>;
+    nvmem-cell-names = "mac-address";
+
     #Specify antenna number, default is 4x4. For WRT1200AC, you must set these values to 2x2.
     marvell,chainmask = <4 4>;
     
