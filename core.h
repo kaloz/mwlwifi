@@ -23,6 +23,8 @@
 #include <linux/of.h>
 #include <net/mac80211.h>
 
+#define CMD_BUF_SIZE     0x4000
+
 #include "hif/hif.h"
 #include "hif/hostcmd.h"
 

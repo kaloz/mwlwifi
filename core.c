@@ -26,7 +26,6 @@
 #include "hif/fwcmd.h"
 #include "hif/hif-ops.h"
 
-#define CMD_BUF_SIZE     0x4000
 #define INVALID_WATCHDOG 0xAA
 
 static const struct ieee80211_channel mwl_channels_24[] = {

@@ -59,6 +59,13 @@ static bool pcie_download_ddr_init(struct mwl_priv *priv)
 		if (!len)
 			break;
 
+		if (len > CMD_BUF_SIZE ||
+		    len > size_ddr_init - size_ddr_init_downloaded) {
+			wiphy_err(priv->hw->wiphy,
+				  "ddr init: invalid chunk length %u\n", len);
+			return false;
+		}
+
 		/* this copies the next chunk of fw binary to be delivered */
 		memcpy((char *)&priv->pcmd_buf[0], p, len);
 		/* this is arbitrary per your platform; we use 0xffff */
@@ -189,6 +196,13 @@ int pcie_download_firmware(struct ieee80211_hw *hw)
 
 		if (!len)
 			break;
+
+		if (len > CMD_BUF_SIZE ||
+		    len > fw->size - size_fw_downloaded) {
+			wiphy_err(hw->wiphy,
+				  "invalid fw download chunk length %u\n", len);
+			goto err_download;
+		}
 
 		/* this copies the next chunk of fw binary to be delivered */
 		memcpy((char *)&priv->pcmd_buf[0],
