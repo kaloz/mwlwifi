@@ -16,6 +16,7 @@
 /* Description:  This file implements core layer related functions. */
 
 #include <linux/etherdevice.h>
+#include <linux/of_net.h>
 
 #include "sysadpt.h"
 #include "core.h"
@@ -25,7 +26,6 @@
 #include "hif/fwcmd.h"
 #include "hif/hif-ops.h"
 
-#define CMD_BUF_SIZE     0x4000
 #define INVALID_WATCHDOG 0xAA
 
 static const struct ieee80211_channel mwl_channels_24[] = {
@@ -230,6 +230,7 @@ static void mwl_process_of_dts(struct mwl_priv *priv)
 #ifdef CONFIG_OF
 	struct property *prop;
 	u32 chainmask[2];
+	bool legacy_dt = true;
 
 	/* of_find_node_by_name() drops a reference on the node it starts
 	 * from, so take one for it.
@@ -237,6 +238,10 @@ static void mwl_process_of_dts(struct mwl_priv *priv)
 	priv->dt_node =
 		of_find_node_by_name(of_node_get(mwl_hif_device_node(priv->hw)),
 				     "mwlwifi");
+	if (!priv->dt_node && priv->dev) {
+		priv->dt_node = of_node_get(dev_of_node(priv->dev));
+		legacy_dt = false;
+	}
 	if (!priv->dt_node)
 		return;
 
@@ -262,8 +267,12 @@ static void mwl_process_of_dts(struct mwl_priv *priv)
 			priv->antenna_rx = ANTENNA_RX_3;
 	}
 
-	priv->pwr_node = of_find_node_by_name(of_node_get(priv->dt_node),
-					      "marvell,powertable");
+	if (legacy_dt)
+		priv->pwr_node = of_find_node_by_name(of_node_get(priv->dt_node),
+						      "marvell,powertable");
+	else
+		priv->pwr_node = of_get_child_by_name(priv->dt_node,
+						      "marvell,powertable");
 #endif
 }
 
@@ -579,6 +588,18 @@ static void mwl_set_vht_caps(struct mwl_priv *priv,
 	}
 }
 
+static bool mwl_band_has_available_channels(const struct ieee80211_supported_band *sband)
+{
+	int i;
+
+	for (i = 0; i < sband->n_channels; i++) {
+		if (!(sband->channels[i].flags & IEEE80211_CHAN_DISABLED))
+			return true;
+	}
+
+	return false;
+}
+
 static void mwl_set_caps(struct mwl_priv *priv)
 {
 	struct ieee80211_hw *hw;
@@ -627,6 +648,18 @@ static void mwl_set_caps(struct mwl_priv *priv)
 		mwl_set_vht_caps(priv, &priv->band_50);
 
 		hw->wiphy->bands[NL80211_BAND_5GHZ] = &priv->band_50;
+	}
+
+	wiphy_read_of_freq_limits(hw->wiphy);
+	if (hw->wiphy->bands[NL80211_BAND_2GHZ] &&
+	    !mwl_band_has_available_channels(&priv->band_24)) {
+		hw->wiphy->bands[NL80211_BAND_2GHZ] = NULL;
+		priv->disable_2g = true;
+	}
+	if (hw->wiphy->bands[NL80211_BAND_5GHZ] &&
+	    !mwl_band_has_available_channels(&priv->band_50)) {
+		hw->wiphy->bands[NL80211_BAND_5GHZ] = NULL;
+		priv->disable_5g = true;
 	}
 }
 
@@ -915,6 +948,15 @@ static int mwl_wl_init(struct mwl_priv *priv)
 		goto err_thermal_register;
 	}
 
+	if (is_valid_ether_addr(priv->of_mac_addr))
+		ether_addr_copy(priv->hw_data.mac_addr, priv->of_mac_addr);
+	if (!is_valid_ether_addr(priv->hw_data.mac_addr)) {
+		wiphy_warn(hw->wiphy,
+			   "invalid MAC address %pM, using a random one\n",
+			   priv->hw_data.mac_addr);
+		eth_random_addr(priv->hw_data.mac_addr);
+	}
+
 	SET_IEEE80211_PERM_ADDR(hw, priv->hw_data.mac_addr);
 
 	if (priv->chip_type == MWL8964) {
@@ -1151,6 +1193,19 @@ int mwl_init_hw(struct ieee80211_hw *hw, const char *fw_name)
 	int rc;
 	int tx_num = 4, rx_num = 4;
 
+	/* Read mac-address / local-mac-address / nvmem cell before firmware
+	 * download so an unready nvmem provider defers probe early.
+	 */
+	if (priv->dev) {
+		rc = of_get_mac_address(dev_of_node(priv->dev),
+					priv->of_mac_addr);
+		if (rc == -EPROBE_DEFER)
+			return rc;
+		if (rc && rc != -ENOENT && rc != -ENODEV && rc != -EOPNOTSUPP)
+			wiphy_warn(hw->wiphy,
+				   "failed to read MAC address from DT: %d\n",
+				   rc);
+	}
 
 	rc = mwl_prepare_cmd_buf(priv);
 	if (rc) {

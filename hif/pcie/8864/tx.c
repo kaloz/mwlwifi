@@ -320,11 +320,6 @@ static inline void pcie_tx_skb(struct mwl_priv *priv, int desc_num,
 	tx_hndl->psk_buff = tx_skb;
 	dma_wmb();
 	tx_desc->status = cpu_to_le32(EAGLE_TXD_STATUS_FW_OWNED);
-	/* make sure all the memory transactions done by cpu were completed */
-	wmb();	/*Data Memory Barrier*/
-
-	writel(MACREG_H2ARIC_BIT_PPA_READY,
-	       pcie_priv->iobase1 + MACREG_REG_H2A_INTERRUPT_EVENTS);
 	pcie_priv->desc_data[desc_num].pnext_tx_hndl = tx_hndl->pnext;
 	pcie_priv->fw_desc_cnt[desc_num]++;
 }
@@ -571,6 +566,8 @@ void pcie_8864_tx_skbs(unsigned long data)
 
 	spin_lock_bh(&pcie_priv->tx_desc_lock);
 	while (num--) {
+		int fw_desc_cnt = pcie_priv->fw_desc_cnt[num];
+
 		while (true) {
 			struct ieee80211_tx_info *tx_info;
 			struct pcie_tx_ctrl *tx_ctrl;
@@ -618,6 +615,11 @@ void pcie_8864_tx_skbs(unsigned long data)
 			spin_unlock_bh(&sta_info->amsdu_lock);
 		}
 		spin_unlock_bh(&priv->sta_lock);
+
+		if (pcie_priv->fw_desc_cnt[num] != fw_desc_cnt)
+			writel(MACREG_H2ARIC_BIT_PPA_READY,
+			       pcie_priv->iobase1 +
+			       MACREG_REG_H2A_INTERRUPT_EVENTS);
 
 		if (skb_queue_len(&pcie_priv->txq[num]) <
 		    pcie_priv->txq_wake_threshold) {
