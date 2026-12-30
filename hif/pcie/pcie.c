@@ -54,6 +54,7 @@ static unsigned int feature = 0x0;
 static struct pci_device_id pcie_id_tbl[] = {
 	{ PCI_VDEVICE(MARVELL, 0x2a55),     .driver_data = MWL8864, },
 	{ PCI_VDEVICE(MARVELL, 0xb050),     .driver_data = MWL8864, },
+	{ PCI_VDEVICE(MARVELL, 0xb150),     .driver_data = MWL8864, },
 	{ PCI_VDEVICE(MARVELL, 0x2b40),     .driver_data = MWL8964, },
 	{ },
 };
