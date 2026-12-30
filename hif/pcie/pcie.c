@@ -115,21 +115,16 @@ static u32 pcie_read_mac_reg(struct pcie_priv *pcie_priv, u32 offset)
 	struct mwl_priv *priv = pcie_priv->mwl_priv;
 
 	if (priv->chip_type == MWL8964) {
-		u32 *addr_val = kmalloc(64 * sizeof(u32), GFP_ATOMIC);
-		u32 val;
+		/* The firmware returns as many words as the length asks for. */
+		u32 addr_val[4] = {};
 
-		if (addr_val) {
-			mwl_fwcmd_get_addr_value(priv->hw,
-						 0x8000a000 + offset, 4,
-						 addr_val, 0);
-			val = addr_val[0];
-			kfree(addr_val);
-			return val;
-		}
-		return 0;
-	} else
-		return le32_to_cpu(*(__le32 *)
-		       (MAC_REG_ADDR_PCI(offset)));
+		if (mwl_fwcmd_get_addr_value(priv->hw, 0x8000a000 + offset,
+					     ARRAY_SIZE(addr_val), addr_val, 0))
+			return 0;
+		return addr_val[0];
+	}
+
+	return readl(MAC_REG_ADDR_PCI(offset));
 }
 
 static bool pcie_chk_adapter(struct pcie_priv *pcie_priv)
@@ -172,7 +167,9 @@ static int pcie_wait_complete(struct mwl_priv *priv, unsigned short cmd)
 		usleep_range(1000, 2000);
 	} while ((int_code != cmd) && (--curr_iteration) && !priv->rmmod);
 
-	if (curr_iteration == 0) {
+	if (int_code != cmd) {
+		if (priv->rmmod)
+			return -ENODEV;
 		wiphy_err_ratelimited(priv->hw->wiphy,
 				      "cmd 0x%04x=%s timed out, return code 0x%04x\n",
 				      cmd, mwl_fwcmd_get_cmd_string(cmd),
@@ -251,7 +248,7 @@ static int pcie_init_8864(struct ieee80211_hw *hw)
 	for (i = 1; i < SYSADPT_TOTAL_TX_QUEUES; i++)
 		set_hw_spec.wcb_base[i] = cpu_to_le32(
 			pcie_priv->desc_data[i].pphys_tx_ring);
-	set_hw_spec.features |= HW_SET_PARMS_FEATURES_HOST_PROBE_RESP;
+	set_hw_spec.features |= cpu_to_le32(HW_SET_PARMS_FEATURES_HOST_PROBE_RESP);
 	set_hw_spec.features |= cpu_to_le32(priv->feature);
 	set_hw_spec.tx_wcb_num_per_queue =
 			cpu_to_le32(PCIE_MAX_NUM_TX_DESC);
@@ -353,7 +350,7 @@ static int pcie_exec_cmd(struct ieee80211_hw *hw, unsigned short cmd)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
-	bool busy = false;
+	int rc;
 
 	might_sleep();
 
@@ -363,37 +360,35 @@ static int pcie_exec_cmd(struct ieee80211_hw *hw, unsigned short cmd)
 		return -EIO;
 	}
 
-	if (!priv->in_send_cmd && !priv->rmmod) {
-		priv->in_send_cmd = true;
-		if (priv->dump_hostcmd)
-			wiphy_debug(priv->hw->wiphy, "send cmd 0x%04x=%s\n",
-				    cmd, mwl_fwcmd_get_cmd_string(cmd));
-		pcie_send_cmd(pcie_priv);
-		if (pcie_wait_complete(priv, 0x8000 | cmd)) {
-			priv->in_send_cmd = false;
-			if (++priv->cmd_timeouts == FW_CMD_HUNG_COUNT)
-				wiphy_err(hw->wiphy,
-					  "firmware stopped responding\n");
-			if (priv->heartbeat)
-				vendor_cmd_basic_event(
-					hw->wiphy,
-					MWL_VENDOR_EVENT_CMD_TIMEOUT);
-			return -EIO;
-		}
-	} else {
-		wiphy_warn(priv->hw->wiphy,
-			   "previous command is running or module removed\n");
-		busy = true;
+	if (priv->rmmod)
+		return -ENODEV;
+
+	if (priv->in_send_cmd) {
+		wiphy_warn(priv->hw->wiphy, "previous command is running\n");
+		return -EBUSY;
 	}
 
-	if (!busy) {
-		priv->in_send_cmd = false;
+	priv->in_send_cmd = true;
+	if (priv->dump_hostcmd)
+		wiphy_debug(priv->hw->wiphy, "send cmd 0x%04x=%s\n",
+			    cmd, mwl_fwcmd_get_cmd_string(cmd));
+	pcie_send_cmd(pcie_priv);
+	rc = pcie_wait_complete(priv, 0x8000 | cmd);
+	priv->in_send_cmd = false;
+	if (rc == -EIO) {
+		if (++priv->cmd_timeouts == FW_CMD_HUNG_COUNT)
+			wiphy_err(hw->wiphy,
+				  "firmware stopped responding\n");
+		if (priv->heartbeat)
+			vendor_cmd_basic_event(hw->wiphy,
+					       MWL_VENDOR_EVENT_CMD_TIMEOUT);
+	} else if (!rc) {
 		if (priv->cmd_timeouts >= FW_CMD_HUNG_COUNT)
 			wiphy_info(hw->wiphy, "firmware responds again\n");
 		priv->cmd_timeouts = 0;
 	}
 
-	return 0;
+	return rc;
 }
 
 static int pcie_get_irq_num(struct ieee80211_hw *hw)
@@ -1394,6 +1389,7 @@ static void pcie_process_account(struct ieee80211_hw *hw)
 	struct mwl_sta *sta_info;
 	u16 nf_a, nf_b, nf_c, nf_d;
 	u16 stnid;
+	u32 attempts;
 	u8 type;
 
 	acnt_head = readl(pcie_priv->iobase1 + MACREG_REG_ACNTHEAD);
@@ -1464,12 +1460,11 @@ static void pcie_process_account(struct ieee80211_hw *hw)
 			break;
 		case ACNT_CODE_TX_ENQUEUE:
 			acnt_tx = (struct acnt_tx_s *)pstart;
+			spin_lock_bh(&priv->sta_lock);
 			sta_info = utils_find_sta(priv, acnt_tx->hdr.wh.addr1);
-			if (sta_info) {
-				spin_lock_bh(&priv->sta_lock);
+			if (sta_info)
 				pcie_tx_account(priv, sta_info, acnt_tx);
-				spin_unlock_bh(&priv->sta_lock);
-			}
+			spin_unlock_bh(&priv->sta_lock);
 			break;
 		case ACNT_CODE_RX_PPDU:
 			acnt_rx = (struct acnt_rx_s *)pstart;
@@ -1492,38 +1487,37 @@ static void pcie_process_account(struct ieee80211_hw *hw)
 			}
 			dma_data = (struct pcie_dma_data *)
 				&acnt_rx->rx_info.hdr[0];
+			spin_lock_bh(&priv->sta_lock);
 			sta_info = utils_find_sta(priv, dma_data->wh.addr2);
-			if (sta_info) {
-				spin_lock_bh(&priv->sta_lock);
+			if (sta_info)
 				pcie_rx_account(priv, sta_info, acnt_rx);
-				spin_unlock_bh(&priv->sta_lock);
-			}
+			spin_unlock_bh(&priv->sta_lock);
 			break;
 		case ACNT_CODE_RA_STATS:
 			acnt_ra = (struct acnt_ra_s *)pstart;
 			stnid = le16_to_cpu(acnt_ra->stn_id);
 			if ((stnid > 0) && (stnid <= priv->stnid_num)) {
 				type = acnt_ra->type;
+				attempts = le32_to_cpu(acnt_ra->tx_attempt_cnt);
 				if (type < 2) {
-					if (acnt_ra->tx_attempt_cnt >= 250)
+					if (attempts >= 250)
 						priv->ra_tx_attempt[type][5]++;
-					else if (acnt_ra->tx_attempt_cnt >= 100)
+					else if (attempts >= 100)
 						priv->ra_tx_attempt[type][4]++;
-					else if (acnt_ra->tx_attempt_cnt >= 50)
+					else if (attempts >= 50)
 						priv->ra_tx_attempt[type][3]++;
-					else if (acnt_ra->tx_attempt_cnt >= 15)
+					else if (attempts >= 15)
 						priv->ra_tx_attempt[type][2]++;
-					else if (acnt_ra->tx_attempt_cnt >= 4)
+					else if (attempts >= 4)
 						priv->ra_tx_attempt[type][1]++;
 					else
 						priv->ra_tx_attempt[type][0]++;
 				}
+				spin_lock_bh(&priv->sta_lock);
 				sta_info = utils_find_sta_by_id(priv, stnid);
-				if (sta_info) {
-					spin_lock_bh(&priv->sta_lock);
+				if (sta_info)
 					pcie_tx_per(priv, sta_info, acnt_ra);
-					spin_unlock_bh(&priv->sta_lock);
-				}
+				spin_unlock_bh(&priv->sta_lock);
 			}
 			break;
 		case ACNT_CODE_BA_STATS:

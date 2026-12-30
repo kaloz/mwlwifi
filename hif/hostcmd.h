@@ -1198,7 +1198,7 @@ struct hostcmd_cmd_mcast_cts {
 /* HOSTCMD_CMD_SET_NO_STEER */
 struct hostcmd_cmd_basic_cmd {
 	struct hostcmd_header cmd_hdr;
-	u32 value;
+	__le32 value;
 } __packed;
 
 #endif /* _HOSTCMD_H_ */

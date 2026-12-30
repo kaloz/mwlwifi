@@ -111,7 +111,7 @@ static int pcie_tx_ring_init_ndp(struct mwl_priv *priv)
 	for (i = 0; i < PCIE_NUM_OF_DESC_DATA; i++)
 		skb_queue_head_init(&pcie_priv->txq[i]);
 
-	if (!desc->ptx_ring) {
+	if (desc->ptx_ring) {
 		for (i = 0; i < MAX_NUM_TX_DESC; i++)
 			desc->ptx_ring[i].user = cpu_to_le32(i);
 		desc->tx_desc_busy_cnt = 0;
@@ -217,7 +217,7 @@ static void pcie_tx_ring_free_ndp(struct mwl_priv *priv)
 				  MAX_NUM_TX_RING_DONE_BYTES,
 				  desc->ptx_ring_done,
 				  desc->pphys_tx_ring_done);
-		desc->prx_ring_done = NULL;
+		desc->ptx_ring_done = NULL;
 	}
 
 	if (desc->pacnt_ring) {
@@ -229,6 +229,7 @@ static void pcie_tx_ring_free_ndp(struct mwl_priv *priv)
 	}
 
 	kfree(desc->pacnt_buf);
+	desc->pacnt_buf = NULL;
 }
 
 static inline u32 pcie_tx_set_skb(struct mwl_priv *priv, struct sk_buff *skb,
@@ -642,7 +643,7 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 			    ieee80211_is_assoc_resp(wh->frame_control))
 				tx_que_priority = MGMT_TXQNUM;
 			else {
-				if (is_multicast_ether_addr(wh->addr1) &&
+				if (mwl_vif && is_multicast_ether_addr(wh->addr1) &&
 				    (mwl_vif->macid != SYSADPT_NUM_OF_AP))
 					tx_que_priority = mwl_vif->macid *
 						SYSADPT_MAX_TID;
@@ -764,8 +765,11 @@ void pcie_tx_xmit_ndp(struct ieee80211_hw *hw,
 			return;
 		}
 		skb_put_zero(skb, mic_room);
-		wh = &((struct pcie_dma_data *)skb->data)->wh;
 	}
+
+	/* The 802.11 header has moved if the frame was encapsulated. */
+	if (mgmtframe)
+		wh = &((struct pcie_dma_data *)skb->data)->wh;
 
 	index = SYSADPT_TX_WMM_QUEUES - index - 1;
 

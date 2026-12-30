@@ -410,6 +410,10 @@ struct mwl_vif {
 	bool is_hw_crypto_enabled;
 	/* 88W8964: type of encryption that the slot of this BSS got */
 	u8 group_encr_type;
+	/* The group key the firmware uses if group_encr_type isn't used, NULL if
+	 * none. Not for WEP.
+	 */
+	struct ieee80211_key_conf *group_key;
 	/* Indicate if this is station mode */
 	struct beacon_info beacon_info;
 	u8 *beacon_data;             /* copy of the template beacon_info points into */

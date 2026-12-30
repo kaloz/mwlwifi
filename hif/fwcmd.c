@@ -1001,7 +1001,7 @@ const struct hostcmd_get_hw_spec
 	memcpy(&priv->hw_spec, &pcmd->hw_spec, sizeof(priv->hw_spec));
 	mutex_unlock(&priv->fwcmd_mutex);
 
-	return &pcmd->hw_spec;
+	return &priv->hw_spec;
 }
 
 int mwl_fwcmd_set_hw_specs(struct ieee80211_hw *hw,
@@ -1144,6 +1144,9 @@ int mwl_fwcmd_get_addr_value(struct ieee80211_hw *hw, u32 addr, u32 len,
 	struct mwl_priv *priv = hw->priv;
 	struct hostcmd_cmd_mem_addr_access *pcmd;
 	int i;
+
+	if (!len || len > ARRAY_SIZE(pcmd->value))
+		return -EINVAL;
 
 	pcmd = (struct hostcmd_cmd_mem_addr_access *)&priv->pcmd_buf[0];
 
@@ -2184,8 +2187,8 @@ int mwl_fwcmd_set_new_stn_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif
 		rx_mcs_map_mask = ((0x0000FFFF) >> (sta->deflink.rx_nss * 2))
 			<< (sta->deflink.rx_nss * 2);
 		pcmd->peer_info.vht_max_rx_mcs =
-			cpu_to_le32((*((u32 *)
-			&sta->deflink.vht_cap.vht_mcs.rx_mcs_map)) | rx_mcs_map_mask);
+			cpu_to_le32(get_unaligned_le32(
+			&sta->deflink.vht_cap.vht_mcs.rx_mcs_map) | rx_mcs_map_mask);
 		pcmd->peer_info.vht_cap = cpu_to_le32(sta->deflink.vht_cap.cap);
 		pcmd->peer_info.vht_rx_channel_width = sta->deflink.bandwidth;
 	}
@@ -2270,8 +2273,8 @@ int mwl_fwcmd_set_new_stn_add_sc4(struct ieee80211_hw *hw,
 		rx_mcs_map_mask = ((0x0000FFFF) >> (sta->deflink.rx_nss * 2))
 			<< (sta->deflink.rx_nss * 2);
 		pcmd->peer_info.vht_max_rx_mcs =
-			cpu_to_le32((*((u32 *)
-			&sta->deflink.vht_cap.vht_mcs.rx_mcs_map)) | rx_mcs_map_mask);
+			cpu_to_le32(get_unaligned_le32(
+			&sta->deflink.vht_cap.vht_mcs.rx_mcs_map) | rx_mcs_map_mask);
 		pcmd->peer_info.vht_cap = cpu_to_le32(sta->deflink.vht_cap.cap);
 		pcmd->peer_info.vht_rx_channel_width = sta->deflink.bandwidth;
 	}
@@ -3320,7 +3323,7 @@ int mwl_fwcmd_led_ctrl(struct ieee80211_hw *hw, u8 enable, u8 rate)
 	memset(pcmd, 0x00, sizeof(*pcmd));
 	pcmd->cmd_hdr.cmd = cpu_to_le16(HOSTCMD_CMD_LED_CTRL);
 	pcmd->cmd_hdr.len = cpu_to_le16(sizeof(*pcmd));
-	pcmd->action = 1; /* 1: set */
+	pcmd->action = cpu_to_le16(1); /* 1: set */
 	pcmd->led_enable = enable;
 	pcmd->led_control = 1; /* 1: SW */
 
@@ -3485,6 +3488,7 @@ int mwl_fwcmd_get_fw_region_code_sc4(struct ieee80211_hw *hw,
 	struct mwl_priv *priv = hw->priv;
 	struct hostcmd_cmd_get_fw_region_code_sc4 *pcmd;
 	u16 cmd;
+	u32 status;
 
 	pcmd = (struct hostcmd_cmd_get_fw_region_code_sc4 *)&priv->pcmd_buf[0];
 
@@ -3505,8 +3509,9 @@ int mwl_fwcmd_get_fw_region_code_sc4(struct ieee80211_hw *hw,
 		return -EINVAL;
 	}
 
-	if (pcmd->status)
-		*fw_region_code = (pcmd->status == 1) ? 0 : pcmd->status;
+	status = le32_to_cpu(pcmd->status);
+	if (status)
+		*fw_region_code = (status == 1) ? 0 : status;
 	else
 		*fw_region_code = le32_to_cpu(pcmd->fw_region_code);
 
@@ -3716,7 +3721,7 @@ int mwl_fwcmd_set_wds_mode(struct ieee80211_hw *hw, u32 wds_mode)
 	memset(pcmd, 0x00, sizeof(*pcmd));
 	pcmd->cmd_hdr.cmd = cpu_to_le16(HOSTCMD_CMD_SET_WDS_MODE);
 	pcmd->cmd_hdr.len = cpu_to_le16(sizeof(*pcmd));
-	pcmd->value = wds_mode;
+	pcmd->value = cpu_to_le32(wds_mode);
 
 	if (mwl_hif_exec_cmd(hw, HOSTCMD_CMD_SET_WDS_MODE)) {
 		mutex_unlock(&priv->fwcmd_mutex);
@@ -3740,7 +3745,7 @@ int mwl_fwcmd_set_no_ack(struct ieee80211_hw *hw, u32 noack)
 	memset(pcmd, 0x00, sizeof(*pcmd));
 	pcmd->cmd_hdr.cmd = cpu_to_le16(HOSTCMD_CMD_SET_NO_ACK);
 	pcmd->cmd_hdr.len = cpu_to_le16(sizeof(*pcmd));
-	pcmd->value = noack;
+	pcmd->value = cpu_to_le32(noack);
 
 	if (mwl_hif_exec_cmd(hw, HOSTCMD_CMD_SET_NO_ACK)) {
 		mutex_unlock(&priv->fwcmd_mutex);
@@ -3764,7 +3769,7 @@ int mwl_fwcmd_set_no_steer(struct ieee80211_hw *hw, u32 nosteer)
 	memset(pcmd, 0x00, sizeof(*pcmd));
 	pcmd->cmd_hdr.cmd = cpu_to_le16(HOSTCMD_CMD_SET_NO_STEER);
 	pcmd->cmd_hdr.len = cpu_to_le16(sizeof(*pcmd));
-	pcmd->value = nosteer;
+	pcmd->value = cpu_to_le32(nosteer);
 
 	if (mwl_hif_exec_cmd(hw, HOSTCMD_CMD_SET_NO_STEER)) {
 		mutex_unlock(&priv->fwcmd_mutex);

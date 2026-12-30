@@ -525,11 +525,13 @@ static void mwl_mac80211_bss_info_changed_ap(struct ieee80211_hw *hw,
 		if (!mwl_vif->set_beacon) {
 			skb = ieee80211_beacon_get(hw, vif, 0);
 
+			/* Retry on the next beacon change if this fails. */
 			if (skb) {
-				mwl_fwcmd_set_beacon(hw, vif, skb->data, skb->len);
+				if (!mwl_fwcmd_set_beacon(hw, vif, skb->data,
+							  skb->len))
+					mwl_vif->set_beacon = true;
 				dev_kfree_skb_any(skb);
 			}
-			mwl_vif->set_beacon = true;
 		} else {
 			/* Only the elements that changed, e.g. WSC when the
 			 * WPS push button is pressed.
@@ -622,6 +624,7 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 	struct mwl_sta *sta_info;
 	struct mwl_priv *priv=hw->priv;
 	int rc = 0;
+	bool group_key;
 	u8 encr_type;
 	u8 *addr;
 	u8 *kept;
@@ -646,6 +649,8 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 		return 0;
 
 	kept = mwl_mac80211_kept_key(priv, vif, sta, key);
+	group_key = !kept && !sta && key->cipher != WLAN_CIPHER_SUITE_WEP40 &&
+		    key->cipher != WLAN_CIPHER_SUITE_WEP104;
 
 	if (cmd_param == SET_KEY) {
 		switch (key->cipher) {
@@ -695,7 +700,9 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 		/* This command also puts the packet number back to 0. While the
 		 * old key is in use, that would use its numbers twice.
 		 */
-		if (!kept || *kept != encr_type) {
+		if (!(kept && *kept == encr_type) &&
+		    !(group_key && mwl_vif->group_key &&
+		      mwl_vif->group_key->cipher == key->cipher)) {
 			rc = mwl_fwcmd_update_encryption_enable(hw, vif, addr,
 								encr_type);
 			if (rc)
@@ -707,12 +714,26 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 
 		if (kept)
 			*kept = encr_type;
+		if (group_key)
+			mwl_vif->group_key = key;
 		mwl_vif->is_hw_crypto_enabled = true;
 		if (sta) {
 			sta_info = mwl_dev_get_sta(sta);
 			sta_info->is_key_set = true;
 		}
 	} else {
+		/* The firmware has one group key per BSS and removes it
+		 * whatever the key index. When a group key is renewed,
+		 * mac80211 first removes the old key with the same index,
+		 * which the firmware has already replaced. Passing that on
+		 * would remove the key in use.
+		 */
+		if (group_key) {
+			if (mwl_vif->group_key != key)
+				goto out;
+			mwl_vif->group_key = NULL;
+		}
+
 		if (!kept)
 			rc = mwl_fwcmd_encryption_remove_key(hw, vif, addr, key);
 		/* Group keys come and go with rekeying while the pairwise key
@@ -809,8 +830,12 @@ static void mwl_mac80211_sta_evict(struct ieee80211_hw *hw, u8 *addr)
 	struct ieee80211_vif *vif;
 	struct mwl_sta *sta_info;
 
-	/* mac80211 can't remove the station while it adds another one. */
+	/* mac80211 can't remove the station while it adds another one, so
+	 * it stays valid without the lock.
+	 */
+	spin_lock_bh(&priv->sta_lock);
 	sta_info = utils_find_sta(priv, addr);
+	spin_unlock_bh(&priv->sta_lock);
 	if (!sta_info || sta_info->mwl_vif->type != NL80211_IFTYPE_AP)
 		return;
 
@@ -902,6 +927,19 @@ static int mwl_mac80211_sta_add(struct ieee80211_hw *hw,
 	} else
 		rc = mwl_fwcmd_set_new_stn_add(hw, vif, sta);
 
+	if (rc) {
+		/* mac80211 won't call sta_remove() for a station whose
+		 * sta_add() failed, so undo everything here.
+		 */
+		spin_lock_bh(&priv->sta_lock);
+		list_del(&sta_info->list);
+		spin_unlock_bh(&priv->sta_lock);
+		utils_free_stnid(priv, stnid);
+		if (vif->type == NL80211_IFTYPE_STATION)
+			utils_free_stnid(priv, sta_stnid);
+		return rc;
+	}
+
 	sta_info->link_sta_mode = (vif->type == NL80211_IFTYPE_STATION) &&
 				  (!use_4addr || sta_info->wds_on_authorize);
 	mwl_hif_set_sta_id(hw, sta, sta_info->link_sta_mode, true);
@@ -915,7 +953,7 @@ static int mwl_mac80211_sta_add(struct ieee80211_hw *hw,
 
 	mwl_get_rateinfo(priv, sta->addr, sta_info);
 
-	return rc;
+	return 0;
 }
 
 static void mwl_mac80211_sta_remove(struct ieee80211_hw *hw,
@@ -1094,21 +1132,21 @@ static int mwl_mac80211_ampdu_action(struct ieee80211_hw *hw,
 	switch (action) {
 	case IEEE80211_AMPDU_RX_START:
 		if (priv->chip_type == MWL8964) {
-			struct mwl_ampdu_stream tmp;
+			struct mwl_ampdu_stream tmp = {};
 
 			tmp.sta = sta;
 			tmp.tid = tid;
 			spin_unlock_bh(&priv->stream_lock);
-			mwl_fwcmd_create_ba(hw, &tmp, vif,
-					    BA_FLAG_DIRECTION_DOWN,
-					    buf_size, params->ssn,
-					    params->amsdu);
+			rc = mwl_fwcmd_create_ba(hw, &tmp, vif,
+						 BA_FLAG_DIRECTION_DOWN,
+						 buf_size, params->ssn,
+						 params->amsdu);
 			spin_lock_bh(&priv->stream_lock);
 		}
 		break;
 	case IEEE80211_AMPDU_RX_STOP:
 		if (priv->chip_type == MWL8964) {
-			struct mwl_ampdu_stream tmp;
+			struct mwl_ampdu_stream tmp = {};
 
 			tmp.sta = sta;
 			tmp.tid = tid;
@@ -1158,8 +1196,10 @@ static int mwl_mac80211_ampdu_action(struct ieee80211_hw *hw,
 		spin_unlock_bh(&priv->stream_lock);
 		rc = mwl_fwcmd_get_seqno(hw, stream, &params->ssn);
 		spin_lock_bh(&priv->stream_lock);
-		if (rc)
+		if (rc) {
+			mwl_fwcmd_remove_stream(hw, stream);
 			break;
+		}
 		ieee80211_start_tx_ba_cb_irqsafe(vif, addr, tid);
 		break;
 	case IEEE80211_AMPDU_TX_STOP_CONT:

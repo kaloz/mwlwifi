@@ -380,8 +380,8 @@ static void mwl_reg_notifier(struct wiphy *wiphy,
 			wiphy_debug(hw->wiphy, "regdomain: %s\n", prop->name);
 			for (i = 0; i < SYSADPT_MAX_NUM_CHANNELS; i++) {
 				struct mwl_tx_pwr_tbl *pwr_tbl;
-				char disp_buf[64];
-				char *disp_ptr;
+				char disp_buf[SYSADPT_TX_POWER_LEVEL_TOTAL * 5 + 1];
+				int disp_len = 0;
 
 				pwr_tbl = &priv->tx_pwr_tbl[i];
 				if (pwr_tbl->channel == 0)
@@ -392,12 +392,13 @@ static void mwl_reg_notifier(struct wiphy *wiphy,
 					    pwr_tbl->setcap,
 					    pwr_tbl->cdd,
 					    pwr_tbl->txantenna2);
-				disp_ptr = disp_buf;
+				disp_buf[0] = '\0';
 				for (j = 0; j < SYSADPT_TX_POWER_LEVEL_TOTAL;
 				     j++) {
-					disp_ptr +=
-						sprintf(disp_ptr, "%x ",
-							pwr_tbl->tx_power[j]);
+					disp_len += scnprintf(disp_buf + disp_len,
+							      sizeof(disp_buf) -
+							      disp_len, "%x ",
+							      pwr_tbl->tx_power[j]);
 				}
 				wiphy_debug(hw->wiphy, "%s\n", disp_buf);
 			}
@@ -409,6 +410,7 @@ static void mwl_reg_notifier(struct wiphy *wiphy,
 static void mwl_regd_init(struct mwl_priv *priv)
 {
 	u8 region_code;
+	u8 num_channels;
 	int rc;
 	int i;
 
@@ -419,31 +421,40 @@ static void mwl_regd_init(struct mwl_priv *priv)
 		rc = mwl_fwcmd_get_pwr_tbl_sc4(priv->hw,
 					       &priv->device_pwr_tbl[0],
 					       &region_code,
-					       &priv->number_of_channels,
+					       &num_channels,
 					       0);
 	else
 		rc = mwl_fwcmd_get_device_pwr_tbl(priv->hw,
 						  &priv->device_pwr_tbl[0],
 						  &region_code,
-						  &priv->number_of_channels,
+						  &num_channels,
 						  0);
 	if (rc)
 		return;
 
+	if (num_channels > SYSADPT_MAX_NUM_CHANNELS) {
+		wiphy_warn(priv->hw->wiphy,
+			   "firmware power table has %u channels, using %u\n",
+			   num_channels, SYSADPT_MAX_NUM_CHANNELS);
+		num_channels = SYSADPT_MAX_NUM_CHANNELS;
+	}
+	priv->number_of_channels = num_channels;
+
 	priv->forbidden_setting = true;
 
+	/* Every reply carries the channel count again; ignore it. */
 	for (i = 1; i < priv->number_of_channels; i++) {
 		if (priv->chip_type == MWL8964)
 			mwl_fwcmd_get_pwr_tbl_sc4(priv->hw,
 						  &priv->device_pwr_tbl[i],
 						  &region_code,
-						  &priv->number_of_channels,
+						  &num_channels,
 						  i);
 		else
 			mwl_fwcmd_get_device_pwr_tbl(priv->hw,
 						     &priv->device_pwr_tbl[i],
 						     &region_code,
-						     &priv->number_of_channels,
+						     &num_channels,
 						     i);
 	}
 
@@ -623,7 +634,7 @@ static void mwl_heartbeat_handle(struct work_struct *work)
 {
 	struct mwl_priv *priv =
 		container_of(work, struct mwl_priv, heartbeat_handle);
-	u32 val;
+	u32 val = 0;
 
 	mwl_fwcmd_get_addr_value(priv->hw, 0, 1, &val, 0);
 	priv->heartbeating = false;
@@ -632,7 +643,8 @@ static void mwl_heartbeat_handle(struct work_struct *work)
 static void mwl_watchdog_ba_events(struct work_struct *work)
 {
 	int rc;
-	u8 bitmap = 0, stream_index;
+	u8 bitmap = 0;
+	unsigned int stream_index;
 	struct mwl_ampdu_stream *streams;
 	struct mwl_priv *priv =
 		container_of(work, struct mwl_priv, watchdog_ba_handle);
@@ -654,6 +666,13 @@ static void mwl_watchdog_ba_events(struct work_struct *work)
 			stream_index = bitmap + 3; /** queue 0 is stream 3*/
 
 		if (bitmap != 0xFF) {
+			if (stream_index >= priv->ampdu_num) {
+				spin_unlock_bh(&priv->stream_lock);
+				wiphy_warn(priv->hw->wiphy,
+					   "BA watchdog: bad queue %u\n", bitmap);
+				return;
+			}
+
 			/* Check if the stream is in use before disabling it */
 			streams = &priv->ampdu[stream_index];
 
@@ -734,7 +753,7 @@ static void mwl_wds_check_handle(struct work_struct *work)
 		spin_unlock_bh(&priv->sta_lock);
 	}
 
-	priv->wds_check = false;
+	WRITE_ONCE(priv->wds_check, false);
 }
 
 static void mwl_chnl_switch_event(struct work_struct *work)
