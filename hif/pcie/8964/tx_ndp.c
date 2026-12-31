@@ -522,20 +522,22 @@ void pcie_tx_done_ndp(struct ieee80211_hw *hw)
 
 		index = le32_to_cpu(ptx_ring_done->user);
 		ptx_ring_done->user = 0;
-		/* Skip a bad entry rather than stall the ring on it. */
+		/* Skip a bad entry rather than stall the ring on it. The
+		 * firmware has still finished with one descriptor, so count
+		 * it as done.
+		 */
 		if (index >= MAX_TX_RING_SEND_SIZE) {
 			wiphy_err(hw->wiphy,
 				  "corruption for index of buffer\n");
-			goto next;
-		}
-		if (!desc->tx_vbuflist[index]) {
+		} else if (!desc->tx_vbuflist[index]) {
 			wiphy_err(hw->wiphy,
 				  "buffer is NULL for tx done ring\n");
-			goto next;
+		} else {
+			pcie_tx_return_skb_ndp(hw, index, false);
 		}
-		pcie_tx_return_skb_ndp(hw, index, false);
-		desc->tx_desc_busy_cnt--;
-next:
+		if (desc->tx_desc_busy_cnt)
+			desc->tx_desc_busy_cnt--;
+
 		if (++tx_done_tail >= MAX_TX_RING_DONE_SIZE)
 			tx_done_tail = 0;
 	}
