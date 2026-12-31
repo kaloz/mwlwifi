@@ -345,9 +345,37 @@ drop_packet:
 	dev_kfree_skb_any(skb);
 }
 
+/* Cut a truncated A-MSDU after its last complete subframe. */
+static bool pcie_rx_trim_amsdu(struct sk_buff *skb)
+{
+	struct ieee80211_hdr *wh = (struct ieee80211_hdr *)skb->data;
+	unsigned int start, pos, len, end = 0;
+
+	start = ieee80211_hdrlen(wh->frame_control);
+	if (ieee80211_has_protected(wh->frame_control))
+		start += IEEE80211_CCMP_HDR_LEN;
+
+	for (pos = start; pos + ETH_HLEN <= skb->len;
+	     pos = start + ALIGN(end - start, 4)) {
+		len = ETH_HLEN +
+		      get_unaligned_be16(skb->data + pos + 2 * ETH_ALEN);
+		if (len > skb->len - pos)
+			break;
+		end = pos + len;
+	}
+
+	if (!end)
+		return false;
+
+	skb_trim(skb, end);
+
+	return true;
+}
+
 static inline void pcie_rx_process_slow_data(struct mwl_priv *priv,
 					     struct sk_buff *skb,
-					     bool bad_mic, u8 signal, __le16 qos)
+					     bool bad_mic, u8 signal, __le16 qos,
+					     bool truncated)
 {
 	struct ieee80211_rx_status *status;
 	struct ieee80211_hdr *wh;
@@ -360,6 +388,15 @@ static inline void pcie_rx_process_slow_data(struct mwl_priv *priv,
 	}
 	status = IEEE80211_SKB_RXCB(skb);
 	memset(status, 0, sizeof(*status));
+	wh = (struct ieee80211_hdr *)skb->data;
+	if (truncated && ieee80211_is_data_qos(wh->frame_control) &&
+	    (qos & cpu_to_le16(IEEE80211_QOS_CTL_A_MSDU_PRESENT))) {
+		if (!pcie_rx_trim_amsdu(skb)) {
+			dev_kfree_skb_any(skb);
+			return;
+		}
+		status->flag |= RX_FLAG_MIC_STRIPPED;
+	}
 	status->signal = -signal;
 	status->band = priv->hw->conf.chandef.chan->band;
 	status->freq = ieee80211_channel_to_frequency(
@@ -368,8 +405,6 @@ static inline void pcie_rx_process_slow_data(struct mwl_priv *priv,
 	if (bad_mic)
 		status->flag |= RX_FLAG_MMIC_ERROR;
 	else {
-		wh = (struct ieee80211_hdr *)skb->data;
-
 		if (ieee80211_has_protected(wh->frame_control)) {
 			bool hw_crypto;
 
@@ -639,6 +674,9 @@ void pcie_rx_recv_ndp(unsigned long data)
 				memset((void *)&dma_data->data, 0, 4);
 				pktlen += 4;
 			}
+			/* The length is that of the whole packet. */
+			if (ctrl & RXRING_CTRL_TRUNC)
+				pktlen = min(pktlen, RX_TRUNC_LEN);
 			if (skb_tailroom(psk_buff) >= pktlen) {
 				skb_put(psk_buff, pktlen);
 				skb_pull(psk_buff, sizeof(*rx_info));
@@ -647,7 +685,8 @@ void pcie_rx_recv_ndp(unsigned long data)
 					RXINFO_RSSI_X_MASK);
 				pcie_rx_process_slow_data(priv, psk_buff,
 							  bad_mic, signal,
-							  rx_info->qos_ctrl);
+							  rx_info->qos_ctrl,
+							  ctrl & RXRING_CTRL_TRUNC);
 			} else {
 				wiphy_err_ratelimited(hw->wiphy,
 						      "slow: space %d(%d) is not enough\n",

@@ -375,6 +375,9 @@ struct tx_ring_done {
 #define RXRING_CTRL_KEY_MASK    0xF   /* Key Type used (KEY_TYPE_*)           */
 #define RXRING_CTRL_TRUNC       (1UL<<31) /* Packet Truncated                 */
 
+/* What the firmware writes of a truncated packet, struct rx_info included */
+#define RX_TRUNC_LEN            2700
+
 /* Rx Buffer Formats
  *    Each Case listed above will indicate the format used, and each format will
  *    carry their length in the packet buffer. Should the packet be too big for
