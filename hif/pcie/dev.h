@@ -228,6 +228,14 @@ struct pcie_dma_data {
 	char data[];
 } __packed;
 
+/* The most that is added in front of a frame: the DMA header takes the place
+ * of the 802.11 header, and on the 88W8964 it is followed by room for the CCMP
+ * or GCMP header of a management frame.
+ */
+#define PCIE_TX_HEADROOM (sizeof(struct pcie_dma_data) + \
+			  IEEE80211_CCMP_HDR_LEN - \
+			  sizeof(struct ieee80211_hdr_3addr))
+
 /* New Data Path */
 #define MACREG_REG_SCRATCH3                0x00000C44
 #define MACREG_REG_TXSENDHEAD              0x00000CD0
