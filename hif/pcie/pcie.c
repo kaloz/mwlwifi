@@ -665,6 +665,11 @@ static int pcie_init_ndp(struct ieee80211_hw *hw)
 	}
 	pcie_priv->tx_inflight_max = mwl_sc4_short_ampdu(priv) ?
 		TX_INFLIGHT_MAX : TX_INFLIGHT_MAX_STOCK;
+	/* Marvell's firmware doesn't return the last frames until it gets
+	 * more: a station at its limit would wait for them forever.
+	 */
+	pcie_priv->tx_sta_us_max = pcie_priv->txs_fw ? TX_STA_US_MAX : 0;
+	pcie_priv->tx_sta_us_shared = TX_STA_US_SHARED;
 
 	set_hw_spec.wcb_base[0] = cpu_to_le32(desc->pphys_tx_ring);
 	set_hw_spec.wcb_base[1] = cpu_to_le32(desc->pphys_tx_ring_done);
@@ -907,6 +912,20 @@ static void pcie_set_sta_id(struct ieee80211_hw *hw,
 	rcu_assign_pointer(pcie_priv->sta_link[stnid], set ? sta : NULL);
 }
 
+/* mac80211 limits the airtime of the frames in flight for each station, and
+ * works it out from the last rate that it was told.
+ */
+static void pcie_tx_tell_rate(struct mwl_priv *priv, struct mwl_sta *sta_info,
+			      u32 rate_info)
+{
+	struct ieee80211_tx_info info = {};
+
+	pcie_tx_prepare_info(priv, rate_info, &info);
+	if (info.status.rates[0].idx >= 0)
+		ieee80211_tx_rate_update(priv->hw,
+					 mwl_sta_to_ieee80211(sta_info), &info);
+}
+
 static void pcie_tx_account(struct mwl_priv *priv,
 			    struct mwl_sta *sta_info,
 			    struct acnt_tx_s *acnt_tx)
@@ -937,6 +956,8 @@ static void pcie_tx_account(struct mwl_priv *priv,
 	if (!rate_info ||
 	    !ieee80211_is_data_present(acnt_tx->hdr.wh.frame_control))
 		return;
+	if (sta_info->tx_rate_info != rate_info)
+		pcie_tx_tell_rate(priv, sta_info, rate_info);
 	sta_info->tx_rate_info = rate_info;
 
 	tx_hist = &sta_info->tx_hist;

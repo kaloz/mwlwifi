@@ -931,6 +931,11 @@ static int mwl_wl_init(struct mwl_priv *priv)
 		 */
 		wiphy_ext_feature_set(hw->wiphy,
 				      NL80211_EXT_FEATURE_AIRTIME_FAIRNESS);
+		/* The frames in flight are counted for all stations together:
+		 * without a limit in airtime for each, a slow one fills the
+		 * firmware and a fast one waits behind it.
+		 */
+		wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_AQL);
 	} else {
 		hw->wiphy->cipher_suites = cipher_suites;
 		hw->wiphy->n_cipher_suites = ARRAY_SIZE(cipher_suites);

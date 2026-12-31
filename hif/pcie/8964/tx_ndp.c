@@ -56,6 +56,7 @@ struct pcie_tx_ctrl_ndp {
 	u32 tcp_dst_src;
 	u32 tcp_sn;
 	u16 qos;
+	u16 stnid;
 } __packed;
 
 static int pcie_tx_ring_alloc_ndp(struct mwl_priv *priv)
@@ -170,6 +171,12 @@ static void pcie_tx_return_skb_ndp(struct mwl_priv *priv, u32 index, u32 fate,
 			 DMA_TO_DEVICE);
 	desc->pphys_tx_buflist[index] = 0;
 	desc->tx_vbuflist[index] = NULL;
+	if (desc->tx_us[index]) {
+		desc->sta_us[desc->tx_stnid[index]] -= desc->tx_us[index];
+		if (!desc->sta_us[desc->tx_stnid[index]])
+			desc->sta_busy--;
+		desc->tx_us[index] = 0;
+	}
 
 	/* The status of this frame, or of a copy of it, has already been
 	 * reported. What is left is the driver's reference.
@@ -386,6 +393,15 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 	pnext_tx_desc->data = cpu_to_le32(dma);
 	pnext_tx_desc->ctrl = cpu_to_le32(ctrl);
 	desc->tx_buflen[index] = tx_skb->len;
+	desc->tx_stnid[index] = tx_ctrl->stnid;
+	desc->tx_us[index] = ieee80211_info_get_tx_time_est(tx_info);
+	if (desc->tx_us[index]) {
+		if (!desc->sta_us[tx_ctrl->stnid])
+			desc->sta_busy++;
+		desc->sta_us[tx_ctrl->stnid] += desc->tx_us[index];
+		if (desc->sta_busy > 1)
+			WRITE_ONCE(desc->tx_shared, jiffies);
+	}
 	pnext_tx_desc->user = cpu_to_le32(pcie_priv->txs_fw ?
 					  index | TXDONE_USER_WANTED : index);
 
@@ -491,6 +507,9 @@ int pcie_tx_init_ndp(struct ieee80211_hw *hw)
 		return rc;
 	}
 
+	((struct pcie_priv *)priv->hif.priv)->desc_data_ndp.tx_shared =
+		jiffies - TX_SHARED_TIME;
+
 	timer_setup(&((struct pcie_priv *)priv->hif.priv)->tx_orphan_timer,
 		    pcie_tx_orphan_timer, 0);
 
@@ -553,6 +572,32 @@ static bool pcie_tx_send_ndp(struct ieee80211_hw *hw,
 	return true;
 }
 
+/* Whether a station may have another frame in flight. The firmware sends what
+ * it holds in turn, so the frames of a slow station must wait in mac80211,
+ * which shares the airtime.
+ */
+static bool pcie_tx_sta_room_ndp(struct pcie_priv *pcie_priv,
+				 struct ieee80211_sta *sta)
+{
+	struct pcie_desc_data_ndp *desc = &pcie_priv->desc_data_ndp;
+	u32 us_max = READ_ONCE(pcie_priv->tx_sta_us_max);
+	u16 stnid;
+
+	if (!sta || !us_max)
+		return true;
+	/* Alone, a station needs more in flight for its best throughput, and
+	 * nobody waits behind it.
+	 */
+	if (time_before(jiffies, READ_ONCE(desc->tx_shared) + TX_SHARED_TIME))
+		us_max = min(us_max, READ_ONCE(pcie_priv->tx_sta_us_shared));
+	stnid = mwl_dev_get_sta(sta)->stnid;
+	if (stnid > SYSADPT_MAX_STA_SC4 ||
+	    READ_ONCE(desc->sta_us[stnid]) < us_max)
+		return true;
+	pcie_priv->tx_sta_held = true;
+	return false;
+}
+
 /* Pull frames from mac80211's TXQs of an AC, one station after the other.
  * Returns false if the firmware took no more.
  */
@@ -575,6 +620,7 @@ static bool pcie_tx_pull_ndp(struct ieee80211_hw *hw, int num,
 		 */
 		rcu_read_lock();
 		while ((room = pcie_tx_room_ndp(hw, inflight_max)) &&
+		       pcie_tx_sta_room_ndp(pcie_priv, txq->sta) &&
 		       (skb = ieee80211_tx_dequeue(hw, txq))) {
 			qnum = pcie_tx_prepare_ndp(hw, txq->sta, skb);
 			if (qnum < 0)
@@ -608,6 +654,7 @@ void pcie_tx_skbs_ndp(struct work_struct *work)
 	inflight_max = clamp_t(u32, pcie_priv->tx_inflight_max, 1,
 			       MAX_TX_RING_SEND_SIZE - 1);
 
+	pcie_priv->tx_sta_held = false;
 	while (room && num--) {
 		while ((room = pcie_tx_room_ndp(hw, inflight_max)) &&
 		       (skb = skb_dequeue(&pcie_priv->txq[num]))) {
@@ -625,8 +672,12 @@ void pcie_tx_skbs_ndp(struct work_struct *work)
 	 * completion that makes room looks at tx_txq_waiting after it has
 	 * held the same lock. If they all came before it was set, none is
 	 * left to do that.
+	 *
+	 * With room left, a station may still have frames that wait for the
+	 * airtime of its frames in flight to come down: the completions of
+	 * these make the driver look again too.
 	 */
-	if (room) {
+	if (room && !pcie_priv->tx_sta_held) {
 		WRITE_ONCE(pcie_priv->tx_txq_waiting, false);
 	} else {
 		scoped_guard(spinlock_bh, &pcie_priv->tx_desc_lock) {
@@ -951,6 +1002,8 @@ static int pcie_tx_prepare_ndp(struct ieee80211_hw *hw,
 	tx_ctrl->hdrlen = ieee80211_hdrlen(wh->frame_control);
 	tx_ctrl->flags = 0;
 	tx_ctrl->qos = qos;
+	tx_ctrl->stnid = sta_info && sta_info->stnid <= SYSADPT_MAX_STA_SC4 ?
+			 sta_info->stnid : 0;
 	if (!mgmtframe)
 		tx_ctrl->flags |= TX_CTRL_TYPE_DATA;
 	if (eapol_frame)

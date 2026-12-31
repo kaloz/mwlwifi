@@ -338,6 +338,12 @@ struct pcie_dma_data {
  */
 #define TX_INFLIGHT_MAX        256
 #define TX_INFLIGHT_MAX_STOCK  512
+/* 88W8964, open firmware: airtime in flight of a station, in us, when it is
+ * alone and when others have frames in flight too
+ */
+#define TX_STA_US_MAX          3000
+#define TX_STA_US_SHARED       2000
+#define TX_SHARED_TIME         msecs_to_jiffies(20)
 #define TX_POLL_US             1000 /* TX done ring poll while busy */
 
 /* 88W8864: the frames in each ring take that long on the air, without the waits
@@ -563,6 +569,12 @@ struct pcie_desc_data_ndp {
 	dma_addr_t pphys_tx_buflist[MAX_TX_RING_SEND_SIZE];
 	struct sk_buff *tx_vbuflist[MAX_TX_RING_SEND_SIZE];
 	u16 tx_buflen[MAX_TX_RING_SEND_SIZE]; /* mapped length of the skb   */
+	/* station of the frame, and its airtime as mac80211 expects it */
+	u16 tx_stnid[MAX_TX_RING_SEND_SIZE];
+	u16 tx_us[MAX_TX_RING_SEND_SIZE];
+	u32 sta_us[SYSADPT_MAX_STA_SC4 + 1]; /* in flight, by station        */
+	u32 sta_busy;                     /* stations with some in flight    */
+	unsigned long tx_shared;          /* last time there were several    */
 	/* mac80211 already has the status of the skb */
 	DECLARE_BITMAP(tx_status_sent, MAX_TX_RING_SEND_SIZE);
 	u32 tx_vbuflist_idx;              /* idx to empty slot in tx_vbuflist*/
@@ -614,9 +626,12 @@ struct pcie_priv {
 	u32 txq_limit;
 	u32 txq_wake_threshold;
 	u32 tx_inflight_max;   /* 88W8964: frames handed to the firmware */
+	u32 tx_sta_us_max;     /* 88W8964: airtime in flight of a station */
+	u32 tx_sta_us_shared;  /* the same, when it is not the only one */
 	u32 tx_target_us;      /* 88W8864: how long those in a ring may last */
 	/* 88W8964: mac80211 may have frames the firmware had no room for */
 	bool tx_txq_waiting;
+	bool tx_sta_held;      /* one has as much in flight as it may */
 	bool is_tx_done_schedule;
 	int recv_limit;
 
