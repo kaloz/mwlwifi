@@ -510,23 +510,39 @@ void pcie_rx_recv_ndp(unsigned long data)
 	struct rx_info *rx_info;
 	struct pcie_dma_data *dma_data;
 	u8 signal;
+	u32 recheck;
+	bool pending = false;
 
 	if (pcie_priv->data_tasks_killed)
 		return;
 
-	rx_done_head = readl(pcie_priv->iobase1 + MACREG_REG_RXDONEHEAD);
-	rx_done_tail = readl(pcie_priv->iobase1 + MACREG_REG_RXDONETAIL);
-	rx_desc_head = readl(pcie_priv->iobase1 + MACREG_REG_RXDESCHEAD);
+	/* Mask the ring indices like the TX path does: they come from
+	 * device registers and index host arrays.
+	 */
+	rx_done_head = readl(pcie_priv->iobase1 + MACREG_REG_RXDONEHEAD) &
+		       (MAX_RX_RING_DONE_SIZE - 1);
+	rx_done_tail = readl(pcie_priv->iobase1 + MACREG_REG_RXDONETAIL) &
+		       (MAX_RX_RING_DONE_SIZE - 1);
+	rx_desc_head = readl(pcie_priv->iobase1 + MACREG_REG_RXDESCHEAD) &
+		       (MAX_RX_RING_SEND_SIZE - 1);
 	rx_cnt = 0;
 
 	while ((rx_done_tail != rx_done_head) &&
 	       (rx_cnt < pcie_priv->recv_limit)) {
-recheck:
 		prx_ring_done = &desc->prx_ring_done[rx_done_tail];
-		if (le32_to_cpu(prx_ring_done->user) == 0xdeadbeef) {
+		/* The firmware may not have written the entry yet. Wait a
+		 * little, but don't spin in the tasklet: leave the entry
+		 * for its next run.
+		 */
+		for (recheck = 0;
+		     le32_to_cpu(READ_ONCE(prx_ring_done->user)) == 0xdeadbeef;
+		     recheck++) {
+			if (recheck == 100) {
+				pending = true;
+				goto done;
+			}
 			pcie_priv->recheck_rxringdone++;
 			udelay(1);
-			goto recheck;
 		}
 		/* Read the rest of the entry only after its index. */
 		dma_rmb();
@@ -647,15 +663,25 @@ next:
 			rx_done_tail = 0;
 
 		rx_done_head =
-			readl(pcie_priv->iobase1 + MACREG_REG_RXDONEHEAD);
+			readl(pcie_priv->iobase1 + MACREG_REG_RXDONEHEAD) &
+			(MAX_RX_RING_DONE_SIZE - 1);
 		rx_cnt++;
 	}
 
+done:
 	rx_desc_head += rx_cnt;
 	if (rx_desc_head >= MAX_RX_RING_SEND_SIZE)
 		rx_desc_head = rx_desc_head - MAX_RX_RING_SEND_SIZE;
 	writel(rx_done_tail, pcie_priv->iobase1 + MACREG_REG_RXDONETAIL);
 	writel(rx_desc_head, pcie_priv->iobase1 + MACREG_REG_RXDESCHEAD);
+
+	/* Keep the interrupt masked and come back for an entry that the
+	 * firmware hasn't finished.
+	 */
+	if (pending) {
+		tasklet_schedule(&pcie_priv->rx_task);
+		return;
+	}
 
 	/* Clear the flag first: the interrupt handler ignores an RX interrupt
 	 * while it is set.
