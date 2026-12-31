@@ -238,9 +238,14 @@ static inline u32 pcie_tx_set_skb(struct mwl_priv *priv, struct sk_buff *skb,
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 	struct pcie_desc_data_ndp *desc = &pcie_priv->desc_data_ndp;
 	u32 index = desc->tx_vbuflist_idx;
+	u32 i;
 
-	while (desc->tx_vbuflist[index])
+	for (i = 0; desc->tx_vbuflist[index]; i++) {
+		/* Slots of bad TX done entries are never freed. */
+		if (i == MAX_TX_RING_SEND_SIZE)
+			return MAX_TX_RING_SEND_SIZE;
 		index = (index + 1) % MAX_TX_RING_SEND_SIZE;
+	}
 
 	desc->tx_vbuflist_idx = (index + 1) % MAX_TX_RING_SEND_SIZE;
 	desc->pphys_tx_buflist[index] = dma;
@@ -349,9 +354,19 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 		return -EIO;
 	}
 
+	index = pcie_tx_set_skb(priv, tx_skb, dma);
+	if (index == MAX_TX_RING_SEND_SIZE) {
+		dma_unmap_single(&(pcie_priv->pdev)->dev, dma, tx_skb->len,
+				 DMA_TO_DEVICE);
+		pcie_tx_restore_hdr_ndp(tx_skb);
+		ieee80211_free_txskb(priv->hw, tx_skb);
+		wiphy_err(priv->hw->wiphy, "no free TX buffer slot\n");
+		spin_unlock_bh(&pcie_priv->tx_desc_lock);
+		return -ENOSPC;
+	}
+
 	pnext_tx_desc->data = cpu_to_le32(dma);
 	pnext_tx_desc->ctrl = cpu_to_le32(ctrl);
-	index = pcie_tx_set_skb(priv, tx_skb, dma);
 	desc->tx_buflen[index] = tx_skb->len;
 	pnext_tx_desc->user = cpu_to_le32(index);
 
