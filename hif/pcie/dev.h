@@ -541,6 +541,8 @@ struct pcie_priv {
 	struct tasklet_struct tx_task;
 	struct tasklet_struct tx_done_task;
 	bool data_tasks_killed; /* tasklets only run to be killed */
+	struct timer_list tx_orphan_timer;
+	u32 tx_orphan_tail; /* tx_done_tail when it was last looked at */
 	/* NAPI */
 	struct net_device *napi_dev;
 	struct napi_struct napi;

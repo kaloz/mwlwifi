@@ -27,6 +27,7 @@
 #include "hif/pcie/dev.h"
 #include "hif/pcie/8964/tx_ndp.h"
 
+#define TX_ORPHAN_TIME          msecs_to_jiffies(20)
 #define MAX_NUM_TX_RING_BYTES   (MAX_NUM_TX_DESC * \
 				sizeof(struct pcie_tx_desc_ndp))
 #define MAX_NUM_TX_RING_DONE_BYTES (MAX_NUM_TX_DESC * \
@@ -298,9 +299,10 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 	 * wait on frames that are long gone and a UDP sender with the
 	 * default buffer stalls. Release the socket's memory now, unless
 	 * the TX status is wanted (mac80211 also sets REQ_TX_STATUS for a
-	 * socket that asked for wifi status). TCP is left alone: TSQ
-	 * allows far more than the firmware holds back, and without it a
-	 * local sender fills the driver's queue and adds latency.
+	 * socket that asked for wifi status). TCP is left alone here, see
+	 * pcie_tx_orphan_timer(): TSQ allows far more than the firmware
+	 * holds back, and without it a local sender fills the driver's
+	 * queue and adds latency.
 	 */
 	if (tx_skb->sk && sk_fullsock(tx_skb->sk) && !sk_is_tcp(tx_skb->sk) &&
 	    !(tx_info->flags & IEEE80211_TX_CTL_REQ_TX_STATUS))
@@ -429,6 +431,33 @@ static inline void pcie_tx_check_tcp_ack(struct sk_buff *tx_skb,
 	tx_ctrl->tcp_sn = ntohl(tcph->ack_seq);
 }
 
+/* TCP doesn't retransmit a segment as long as the driver holds it, and the
+ * firmware doesn't report the last 63 frames until more are sent. Once no
+ * completion has come in for a while, let go of the sockets, so that a lost
+ * segment can be sent again. Until then TSQ limits what a socket queues.
+ */
+static void pcie_tx_orphan_timer(struct timer_list *t)
+{
+	struct pcie_priv *pcie_priv = container_of(t, struct pcie_priv,
+						   tx_orphan_timer);
+	struct pcie_desc_data_ndp *desc = &pcie_priv->desc_data_ndp;
+	u32 i;
+
+	pcie_tx_done_ndp(pcie_priv->mwl_priv->hw);
+
+	spin_lock(&pcie_priv->tx_desc_lock);
+	if (desc->tx_done_tail != pcie_priv->tx_orphan_tail) {
+		pcie_priv->tx_orphan_tail = desc->tx_done_tail;
+		if (desc->tx_desc_busy_cnt)
+			mod_timer(t, jiffies + TX_ORPHAN_TIME);
+	} else if (desc->tx_desc_busy_cnt) {
+		for (i = 0; i < MAX_TX_RING_SEND_SIZE; i++)
+			if (desc->tx_vbuflist[i])
+				skb_orphan(desc->tx_vbuflist[i]);
+	}
+	spin_unlock(&pcie_priv->tx_desc_lock);
+}
+
 int pcie_tx_init_ndp(struct ieee80211_hw *hw)
 {
 	struct mwl_priv *priv = hw->priv;
@@ -457,6 +486,9 @@ int pcie_tx_init_ndp(struct ieee80211_hw *hw)
 		wiphy_err(hw->wiphy, "initializing TX ring failed\n");
 		return rc;
 	}
+
+	timer_setup(&((struct pcie_priv *)priv->hif.priv)->tx_orphan_timer,
+		    pcie_tx_orphan_timer, 0);
 
 	return 0;
 }
@@ -499,6 +531,10 @@ void pcie_tx_skbs_ndp(unsigned long data)
 						       tx_skb);
 				break;
 			}
+
+			if (!timer_pending(&pcie_priv->tx_orphan_timer))
+				mod_timer(&pcie_priv->tx_orphan_timer,
+					  jiffies + TX_ORPHAN_TIME);
 
 			if (++pcie_priv->tx_done_cnt > TXDONE_THRESHOLD) {
 				pcie_tx_done_ndp(hw);
