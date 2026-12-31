@@ -2781,6 +2781,30 @@ int mwl_fwcmd_destroy_ba(struct ieee80211_hw *hw,
 	return 0;
 }
 
+/* The 88W8864 has four sessions for all its stations.  When they are taken, end
+ * the one that has gone the longest without the traffic that opens a session:
+ * its station needs it less than the one that asks, which gets it with one of
+ * its next frames.
+ */
+static void mwl_fwcmd_release_idle_stream(struct mwl_priv *priv)
+{
+	struct mwl_ampdu_stream *stream, *idle = NULL;
+	int idx;
+
+	for (idx = 0; idx < priv->ampdu_num; idx++) {
+		stream = &priv->ampdu[idx];
+
+		if (stream->state != AMPDU_STREAM_ACTIVE ||
+		    !time_after(jiffies, stream->jiffies + SYSADPT_TIMER_AMPDU_IDLE))
+			continue;
+		if (!idle || time_before(stream->jiffies, idle->jiffies))
+			idle = stream;
+	}
+
+	if (idle)
+		ieee80211_stop_tx_ba_session(idle->sta, idle->tid);
+}
+
 /* caller must hold priv->stream_lock when calling the stream functions */
 struct mwl_ampdu_stream *mwl_fwcmd_add_stream(struct ieee80211_hw *hw,
 					      struct ieee80211_sta *sta,
@@ -2834,6 +2858,8 @@ struct mwl_ampdu_stream *mwl_fwcmd_add_stream(struct ieee80211_hw *hw,
 				};
 			break;
 		}
+
+		mwl_fwcmd_release_idle_stream(priv);
 	}
 
 	return NULL;

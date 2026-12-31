@@ -79,4 +79,6 @@
 
 #define SYSADPT_TIMER_AMPDU_KEEPALIVE  (600 * HZ) /* 600 s */
 
+#define SYSADPT_TIMER_AMPDU_IDLE       (5 * HZ) /* before another may take its place */
+
 #endif /* _SYSADPT_H_ */
