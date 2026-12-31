@@ -614,6 +614,55 @@ static u8 *mwl_mac80211_kept_key(struct mwl_priv *priv,
 	return &mwl_dev_get_vif(vif)->group_encr_type;
 }
 
+/* Delete and add a station of an AP in the 88W8964 firmware, under a new
+ * station ID: the old one is freed once the firmware is done with it.
+ */
+static int mwl_mac80211_renew_sta(struct ieee80211_hw *hw,
+				  struct ieee80211_vif *vif,
+				  struct ieee80211_sta *sta)
+{
+	struct mwl_priv *priv = hw->priv;
+	struct mwl_vif *mwl_vif = mwl_dev_get_vif(vif);
+	struct mwl_sta *sta_info = mwl_dev_get_sta(sta);
+	int stnid;
+	int rc;
+
+	stnid = utils_assign_stnid(priv, mwl_vif->macid, sta->aid);
+	if (!stnid) {
+		wiphy_warn(hw->wiphy, "no station ID to renew %pM\n",
+			   sta->addr);
+		return 0;
+	}
+
+	/* The new entry has no key at first. mac80211 holds back data
+	 * frames while it replaces the key, so drop those that are already
+	 * here for none to go out in the clear. Also forget the block ack
+	 * sessions, which are kept by station ID: mac80211 doesn't stop one
+	 * that it has not started yet.
+	 */
+	mwl_hif_tx_del_sta_amsdu_pkts(hw, sta);
+	mwl_fwcmd_del_sta_streams(hw, sta);
+	mwl_hif_tx_del_pkts_via_sta(hw, sta);
+
+	rc = mwl_fwcmd_set_new_stn_del(hw, vif, sta->addr);
+	if (rc) {
+		utils_free_stnid(priv, stnid);
+		return rc;
+	}
+
+	mwl_hif_set_sta_id(hw, sta, false, false);
+	sta_info->stnid = stnid;
+	sta_info->encr_type = 0;
+
+	rc = mwl_fwcmd_set_new_stn_add_sc4(hw, vif, sta, 0);
+	if (!rc && sta_info->wds)
+		rc = mwl_fwcmd_set_new_stn_wds_sc4(hw, mwl_vif->macid,
+						   sta->addr);
+	mwl_hif_set_sta_id(hw, sta, false, true);
+
+	return rc;
+}
+
 static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 				enum set_key_cmd cmd_param,
 				struct ieee80211_vif *vif,
@@ -695,6 +744,16 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 		default:
 			encr_type = ENCR_TYPE_DISABLE;
 			break;
+		}
+
+		/* Once the key of a station is replaced, the firmware passes
+		 * its frames on the slow path only, until the station is
+		 * added again.
+		 */
+		if (sta && kept && *kept && vif->type == NL80211_IFTYPE_AP) {
+			rc = mwl_mac80211_renew_sta(hw, vif, sta);
+			if (rc)
+				goto out;
 		}
 
 		/* This command also puts the packet number back to 0. While the
