@@ -464,7 +464,8 @@ struct rx_info { /* HW Rx buffer */
 	__le32 nf_c_d;
 	__le32 reserved3[6];
 	__le32 param;
-	__le32 reserved4[2];
+	__le16 qos_ctrl; /* QoS Control field, not in the header below */
+	__le16 reserved4[3];
 	__le32 hdr[]; /* Len from HW includes rx_info w/ hdr */
 } __packed;
 

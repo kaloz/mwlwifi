@@ -347,14 +347,14 @@ drop_packet:
 
 static inline void pcie_rx_process_slow_data(struct mwl_priv *priv,
 					     struct sk_buff *skb,
-					     bool bad_mic, u8 signal)
+					     bool bad_mic, u8 signal, __le16 qos)
 {
 	struct ieee80211_rx_status *status;
 	struct ieee80211_hdr *wh;
 	struct mwl_vif *mwl_vif = NULL;
 	struct sk_buff* monitor_skb;
 
-	if (unlikely(!pcie_rx_remove_dma_header(skb, 0))) {
+	if (unlikely(!pcie_rx_remove_dma_header(skb, qos))) {
 		dev_kfree_skb_any(skb);
 		return;
 	}
@@ -646,7 +646,8 @@ void pcie_rx_recv_ndp(unsigned long data)
 					RXINFO_RSSI_X_SHIFT) &
 					RXINFO_RSSI_X_MASK);
 				pcie_rx_process_slow_data(priv, psk_buff,
-							  bad_mic, signal);
+							  bad_mic, signal,
+							  rx_info->qos_ctrl);
 			} else {
 				wiphy_err_ratelimited(hw->wiphy,
 						      "slow: space %d(%d) is not enough\n",
