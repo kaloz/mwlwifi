@@ -2062,9 +2062,11 @@ static ssize_t mwl_debugfs_core_dump_read(struct file *file, char __user *ubuf,
 			core_dump->size_kb = 0;
 			if (mwl_fwcmd_get_fw_core_dump(priv->hw,
 			    core_dump, buff)) {
-				wiphy_info(priv->hw->wiphy,
-					   "region:%d offset:%x\n", i, offset);
-				break;
+				wiphy_err(priv->hw->wiphy,
+					  "core dump: region:%d offset:%x failed\n",
+					  i, offset);
+				ret = -EIO;
+				goto err;
 			}
 			core_dump_file(buff, MAX_CORE_DUMP_BUFFER,
 				       address, address + offset,
