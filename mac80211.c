@@ -744,6 +744,10 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 		     key->cipher == WLAN_CIPHER_SUITE_WEP40 ||
 		     key->cipher == WLAN_CIPHER_SUITE_WEP104))
 			mwl_vif->is_hw_crypto_enabled = false;
+		if (sta && (key->flags & IEEE80211_KEY_FLAG_PAIRWISE)) {
+			sta_info = mwl_dev_get_sta(sta);
+			sta_info->is_key_set = false;
+		}
 		if (rc)
 			goto out;
 	}
