@@ -443,8 +443,8 @@ static inline int pcie_rx_refill_ndp(struct mwl_priv *priv, u32 buf_idx)
 			     desc->rx_buf_size,
 			     DMA_FROM_DEVICE);
 	if (dma_mapping_error(&(pcie_priv->pdev)->dev, dma)) {
-		wiphy_err(priv->hw->wiphy,
-			  "refill: failed to map pci memory!\n");
+		wiphy_err_ratelimited(priv->hw->wiphy,
+				      "refill: failed to map pci memory!\n");
 		dev_kfree_skb_any(psk_buff);
 		return -ENOMEM;
 	}
@@ -551,10 +551,12 @@ void pcie_rx_recv_ndp(unsigned long data)
 		rx_done_tail++;
 		prx_desc = &desc->prx_ring[buf_idx];
 		if (!prx_desc->data)
-			wiphy_err(hw->wiphy, "RX desc data is NULL\n");
+			wiphy_err_ratelimited(hw->wiphy,
+					      "RX desc data is NULL\n");
 		psk_buff = desc->rx_vbuflist[buf_idx];
 		if (!psk_buff) {
-			wiphy_err(hw->wiphy, "RX socket buffer is NULL\n");
+			wiphy_err_ratelimited(hw->wiphy,
+					      "RX socket buffer is NULL\n");
 			pcie_rx_refill_ndp(priv, buf_idx);
 			goto next;
 		}
@@ -606,9 +608,9 @@ void pcie_rx_recv_ndp(unsigned long data)
 				pcie_rx_process_fast_data(priv, psk_buff,
 							  stnid);
 			} else {
-				wiphy_err(hw->wiphy,
-					  "fast: space %d(%d) is not enough\n",
-					  skb_tailroom(psk_buff), pktlen);
+				wiphy_err_ratelimited(hw->wiphy,
+						      "fast: space %d(%d) is not enough\n",
+						      skb_tailroom(psk_buff), pktlen);
 				dev_kfree_skb_any(psk_buff);
 			}
 			break;
@@ -646,15 +648,16 @@ void pcie_rx_recv_ndp(unsigned long data)
 				pcie_rx_process_slow_data(priv, psk_buff,
 							  bad_mic, signal);
 			} else {
-				wiphy_err(hw->wiphy,
-					  "slow: space %d(%d) is not enough\n",
-					  skb_tailroom(psk_buff), pktlen);
+				wiphy_err_ratelimited(hw->wiphy,
+						      "slow: space %d(%d) is not enough\n",
+						      skb_tailroom(psk_buff), pktlen);
 				dev_kfree_skb_any(psk_buff);
 			}
 			break;
 		default:
-			wiphy_err(hw->wiphy, "unknown control case: %d\n",
-				  ctrl_case);
+			wiphy_err_ratelimited(hw->wiphy,
+					      "unknown control case: %d\n",
+					      ctrl_case);
 			dev_kfree_skb_any(psk_buff);
 			break;
 		}
