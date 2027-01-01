@@ -635,7 +635,7 @@ static int pcie_reg_access(struct ieee80211_hw *hw, bool write)
 static struct mwl_hif_ops pcie_hif_ops_8864 = {
 	.driver_name           = PCIE_DRV_NAME,
 	.driver_version        = PCIE_DRV_VERSION,
-	.tx_head_room          = PCIE_MIN_BYTES_HEADROOM,
+	.tx_head_room          = PCIE_TX_HEADROOM,
 	.ampdu_num             = PCIE_AMPDU_QUEUES,
 	.reset                 = pcie_reset,
 	.init                  = pcie_init_8864,
@@ -1559,7 +1559,7 @@ static int pcie_mcast_cts(struct ieee80211_hw *hw, bool enable)
 static const struct mwl_hif_ops pcie_hif_ops_ndp = {
 	.driver_name           = PCIE_DRV_NAME,
 	.driver_version        = PCIE_DRV_VERSION,
-	.tx_head_room          = PCIE_MIN_BYTES_HEADROOM,
+	.tx_head_room          = PCIE_TX_HEADROOM,
 	.ampdu_num             = AMPDU_QUEUES_NDP,
 	.reset                 = pcie_reset,
 	.init                  = pcie_init_ndp,
