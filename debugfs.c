@@ -16,6 +16,7 @@
 /* Description:  This file implements debug fs related functions. */
 
 #include <linux/debugfs.h>
+#include <linux/devcoredump.h>
 #include <linux/etherdevice.h>
 
 #include "sysadpt.h"
@@ -279,56 +280,6 @@ static void dump_tx_hist(char *p, int size, int *len, struct mwl_sta *sta_info)
 					  "  TOTAL              : %10u\n\n",
 					  total);
 	}
-}
-
-static void core_dump_file(u8 *valbuf, u32 length, u32 region, u32 address,
-			   u32 append, u32 totallen, bool textmode)
-{
-	struct file *filp_core = NULL;
-	char file_name[40];
-	u8 *buf = kmalloc(length * 3, GFP_KERNEL);
-	u8 *data_p = buf;
-	u32 i, j = 0;
-
-	if (!buf)
-		return;
-
-	memset(file_name, 0, sizeof(file_name));
-	sprintf(file_name, "/dev/shm/coredump-%x-%x",
-		region, (region + totallen));
-
-	if (append)
-		filp_core = filp_open(file_name, O_RDWR | O_APPEND, 0);
-	else
-		filp_core = filp_open(file_name, O_RDWR | O_CREAT | O_TRUNC, 0);
-
-	if (!IS_ERR(filp_core)) {
-		if (textmode) {
-			for (i = 0; i < length; i += 4) {
-				u32 val = 0;
-
-				val = le32_to_cpu(*(__le32 *)(&valbuf[i]));
-
-				if (i % 16 == 0) {
-					sprintf(buf + j, "\n0x%08x",
-						(int)(address + i));
-					j = strlen(buf);
-				}
-				sprintf(buf + j, "  %08x", val);
-				j = strlen(buf);
-			}
-			data_p = buf + j;
-			data_p += sprintf(data_p, "\n");
-			__kernel_write(filp_core, buf, strlen(buf),
-				       &filp_core->f_pos);
-		} else
-			__kernel_write(filp_core, valbuf, length,
-				       &filp_core->f_pos);
-
-		filp_close(filp_core, current->files);
-	}
-
-	kfree(buf);
 }
 
 static ssize_t mwl_debugfs_info_read(struct file *file, char __user *ubuf,
@@ -1704,9 +1655,10 @@ static ssize_t mwl_debugfs_ba_hist_read(struct file *file, char __user *ubuf,
 					size_t count, loff_t *ppos)
 {
 	struct mwl_priv *priv = (struct mwl_priv *)file->private_data;
-	unsigned long page = get_zeroed_page(GFP_KERNEL);
-	char *p = (char *)page;
-	int len = 0, size = PAGE_SIZE;
+	/* header and summary lines, plus one 36 byte line per entry */
+	size_t size = 256 + ACNT_BA_SIZE * 36;
+	char *p;
+	int len = 0;
 	struct mwl_sta *sta_info;
 	struct mwl_tx_ba_stats *ba_stats;
 	bool found = false;
@@ -1715,22 +1667,18 @@ static ssize_t mwl_debugfs_ba_hist_read(struct file *file, char __user *ubuf,
 	u32 i, data;
 	u32 baholecnt, baexpcnt, bmap0cnt, nobacnt;
 	u8 bmap0flag, nobaflag;
-	char buff[500], file_location[20];
-	struct file *filp_bahisto;
-	u8 *data_p = buff;
 	ssize_t ret;
 
+	if (!priv->ba_aid)
+		return -EINVAL;
+
+	p = kvzalloc(size, GFP_KERNEL);
 	if (!p)
 		return -ENOMEM;
 
-	if (!priv->ba_aid) {
-		ret = -EINVAL;
-		goto err;
-	}
-
 	/* The accounting path writes the histogram, and it is freed with the
-	 * station, under sta_lock. Writing the file below can sleep, so work
-	 * on a copy.
+	 * station, under sta_lock. Formatting it takes a while, so work on a
+	 * copy.
 	 */
 	ba_stats = kmalloc_array(ACNT_BA_SIZE, sizeof(*ba_stats), GFP_KERNEL);
 	if (!ba_stats) {
@@ -1750,33 +1698,17 @@ static ssize_t mwl_debugfs_ba_hist_read(struct file *file, char __user *ubuf,
 	}
 	spin_unlock_bh(&priv->sta_lock);
 
-	memset(buff, 0, sizeof(buff));
-	memset(file_location, 0, sizeof(file_location));
-	sprintf(file_location, "/tmp/ba_histo-%d", priv->ba_aid);
-
-	filp_bahisto = filp_open(file_location,
-				 O_RDWR | O_CREAT | O_TRUNC, 0);
-
-	if (IS_ERR(filp_bahisto)) {
-		ret = -EIO;
-		goto err_free;
-	}
-
 	if (found) {
 		len += scnprintf(p + len, size - len,
 				 "BA histogram aid: %d, stnid: %d type: %s\n",
 				 priv->ba_aid, stnid, type ? "MU" : "SU");
-		data_p += sprintf(data_p,
-				  "BA histogram aid: %d, stnid: %d type: %s\n",
-				  priv->ba_aid, stnid, type ? "MU" : "SU");
-		data_p += sprintf(data_p, "%8s,%8s,%8s,%8s\n",
-				  "BAhole", "Expect", "Bmap0", "NoBA");
-		data = *(u32 *)&ba_stats[0];
+		len += scnprintf(p + len, size - len, "%8s,%8s,%8s,%8s\n",
+				 "BAhole", "Expect", "Bmap0", "NoBA");
 		baholecnt = 0;
 		baexpcnt = 0;
 		bmap0cnt = 0;
 		nobacnt = 0;
-		for (i = 0; i < ACNT_BA_SIZE && data; i++) {
+		for (i = 0; i < ACNT_BA_SIZE; i++) {
 			data = *(u32 *)&ba_stats[i];
 			if (data == 0)
 				break;
@@ -1791,54 +1723,44 @@ static ssize_t mwl_debugfs_ba_hist_read(struct file *file, char __user *ubuf,
 				bmap0flag = 0;
 			nobaflag = ba_stats[i].no_ba;
 
-			/* Buffer is full. Write to file and reset buf */
-			if ((strlen(buff) + 36) >= 500) {
-				__kernel_write(filp_bahisto, buff, strlen(buff),
-					       &filp_bahisto->f_pos);
-				mdelay(2);
-				memset(buff, 0, sizeof(buff));
-				data_p = buff;
-			}
-
-			data_p += sprintf(data_p, "%8d,%8d,",
-					  ba_stats[i].ba_hole,
-					  ba_stats[i].ba_expected);
+			len += scnprintf(p + len, size - len, "%8d,%8d,",
+					 ba_stats[i].ba_hole,
+					 ba_stats[i].ba_expected);
 
 			baholecnt += ba_stats[i].ba_hole;
 			baexpcnt += ba_stats[i].ba_expected;
 			if (bmap0flag) {
-				data_p += sprintf(data_p, "       #,");
+				len += scnprintf(p + len, size - len,
+						 "       #,");
 				bmap0cnt++;
-			} else
-				data_p += sprintf(data_p, "%8d,", bmap0flag);
+			} else {
+				len += scnprintf(p + len, size - len, "%8d,",
+						 bmap0flag);
+			}
 			if (nobaflag) {
-				data_p += sprintf(data_p, "       *\n");
+				len += scnprintf(p + len, size - len,
+						 "       *\n");
 				nobacnt++;
-			} else
-				data_p += sprintf(data_p, "%8d\n", nobaflag);
+			} else {
+				len += scnprintf(p + len, size - len, "%8d\n",
+						 nobaflag);
+			}
 		}
 
-		__kernel_write(filp_bahisto, buff, strlen(buff),
-			       &filp_bahisto->f_pos);
 		len += scnprintf(p + len, size - len,
 				 "hole: %d, expect: %d, bmap0: %d, noba: %d\n",
 				 baholecnt, baexpcnt, bmap0cnt, nobacnt);
-		len += scnprintf(p + len, size - len,
-				 "BA histogram data written to %s\n",
-				 file_location);
-	} else
+	} else {
 		len += scnprintf(p + len, size - len,
 				 "No BA histogram for sta aid: %d\n",
 				 priv->ba_aid);
-
-	filp_close(filp_bahisto, current->files);
+	}
 
 	ret = simple_read_from_buffer(ubuf, count, ppos, p, len);
 
-err_free:
 	kfree(ba_stats);
 err:
-	free_page(page);
+	kvfree(p);
 	return ret;
 }
 
@@ -1975,55 +1897,51 @@ err:
 	return ret;
 }
 
+/* Upper bound on the dump size, in case the firmware reports nonsense */
+#define MWL_COREDUMP_MAX_SIZE (16 * 1024 * 1024)
+
+/* Collect the firmware memory regions and hand them to devcoredump. The
+ * dump is the struct coredump header followed by each region's contents
+ * in order. The read returns a summary of the regions.
+ */
 static ssize_t mwl_debugfs_core_dump_read(struct file *file, char __user *ubuf,
 					  size_t count, loff_t *ppos)
 {
 	struct mwl_priv *priv = (struct mwl_priv *)file->private_data;
-	unsigned long page = get_zeroed_page(GFP_KERNEL);
-	char *p = (char *)page;
+	unsigned long page;
+	char *p;
 	int len = 0, size = PAGE_SIZE;
 	struct coredump_cmd *core_dump = NULL;
 	struct coredump *cd = NULL;
-	char  *buff = NULL;
-	u32 i, offset;
+	char *buff = NULL;
+	u8 *dump = NULL;
+	size_t dump_size, pos;
+	u32 i, offset, chunk;
 	u32 address, length;
 	ssize_t ret;
 
-	if (!p)
+	if (priv->chip_type != MWL8964)
+		return -EPERM;
+
+	if (!IS_ENABLED(CONFIG_DEV_COREDUMP))
+		return -EOPNOTSUPP;
+
+	if (*ppos)
+		return 0;
+
+	page = get_zeroed_page(GFP_KERNEL);
+	if (!page)
 		return -ENOMEM;
+	p = (char *)page;
 
-	if (priv->chip_type != MWL8964) {
-		ret = -EPERM;
-		goto err;
-	}
-
-	if (*ppos) {
-		ret = 0;
-		goto err;
-	}
-
-	core_dump = kmalloc(sizeof(*core_dump), GFP_ATOMIC);
-	if (!core_dump) {
+	core_dump = kzalloc(sizeof(*core_dump), GFP_KERNEL);
+	buff = kzalloc(MAX_CORE_DUMP_BUFFER, GFP_KERNEL);
+	cd = kmalloc(sizeof(*cd), GFP_KERNEL);
+	if (!core_dump || !buff || !cd) {
 		ret = -ENOMEM;
 		goto err;
 	}
 
-	buff = kmalloc(MAX_CORE_DUMP_BUFFER, GFP_ATOMIC);
-	if (!buff) {
-		ret = -ENOMEM;
-		goto err;
-	}
-	memset((char *)buff, 0, MAX_CORE_DUMP_BUFFER);
-
-	cd = kmalloc(sizeof(*cd), GFP_ATOMIC);
-	if (!cd) {
-		ret = -ENOMEM;
-		goto err;
-	}
-
-	core_dump->context = 0;
-	core_dump->flags = 0;
-	core_dump->size_kb = 0;
 	if (mwl_fwcmd_get_fw_core_dump(priv->hw, core_dump, buff)) {
 		ret = -EIO;
 		goto err;
@@ -2036,6 +1954,28 @@ static ssize_t mwl_debugfs_core_dump_read(struct file *file, char __user *ubuf,
 		ret = -EIO;
 		goto err;
 	}
+
+	/* check each region before adding it so the sum can't wrap */
+	dump_size = sizeof(*cd);
+	for (i = 0; i < cd->num_regions; i++) {
+		length = le32_to_cpu(cd->region[i].length);
+		if (length > MWL_COREDUMP_MAX_SIZE - dump_size) {
+			wiphy_err(priv->hw->wiphy,
+				  "core dump: region %u length %x too large\n",
+				  i, length);
+			ret = -EIO;
+			goto err;
+		}
+		dump_size += length;
+	}
+
+	dump = vzalloc(dump_size);
+	if (!dump) {
+		ret = -ENOMEM;
+		goto err;
+	}
+	memcpy(dump, cd, sizeof(*cd));
+	pos = sizeof(*cd);
 
 	len += scnprintf(p + len, size - len, "Major Version : %d\n",
 			 cd->version_major);
@@ -2065,14 +2005,23 @@ static ssize_t mwl_debugfs_core_dump_read(struct file *file, char __user *ubuf,
 				wiphy_err(priv->hw->wiphy,
 					  "core dump: region:%d offset:%x failed\n",
 					  i, offset);
+				vfree(dump);
 				ret = -EIO;
 				goto err;
 			}
-			core_dump_file(buff, MAX_CORE_DUMP_BUFFER,
-				       address, address + offset,
-				       offset, length, priv->coredump_text);
+			chunk = min_t(u32, length - offset,
+				      MAX_CORE_DUMP_BUFFER);
+			memcpy(dump + pos + offset, buff, chunk);
 		}
+		pos += length;
 	}
+
+	/* devcoredump takes ownership of the buffer */
+	dev_coredumpv(wiphy_dev(priv->hw->wiphy), dump, dump_size,
+		      GFP_KERNEL);
+	len += scnprintf(p + len, size - len,
+			 "\nDump of %zu bytes available through devcoredump\n",
+			 dump_size);
 
 	ret = simple_read_from_buffer(ubuf, count, ppos, p, len);
 
@@ -2108,21 +2057,15 @@ static ssize_t mwl_debugfs_core_dump_write(struct file *file,
 		goto err;
 	}
 
-	if (kstrtoint(buf, 0, &text_mode)) {
-		ret = -EINVAL;
-		goto err;
-	}
-
-	if ((text_mode < 0) || (text_mode > 1)) {
-		wiphy_warn(priv->hw->wiphy,
-			   "text mode should be 0 (false) or 1 (true): %d\n",
-			   text_mode);
+	/* The dump used to be written to /dev/shm in text or binary form;
+	 * it now goes through devcoredump, so the value is only validated.
+	 */
+	if (kstrtoint(buf, 0, &text_mode) || text_mode < 0 || text_mode > 1) {
 		ret = -EINVAL;
 		goto err;
 	}
 
 	mwl_fwcmd_core_dump_diag_mode(priv->hw, 1);
-	priv->coredump_text = text_mode ? true : false;
 	ret = count;
 
 err:
