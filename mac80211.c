@@ -1059,6 +1059,16 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 			 */
 			if (priv->chip_type != MWL8964)
 				key->flags |= IEEE80211_KEY_FLAG_GENERATE_IV;
+			/* A station may still get frames with the numbers of
+			 * the key before while it changes its own, and then
+			 * drop those that start again from 1 as replays. Go on
+			 * from there, like the firmware of the 88W8964 does.
+			 */
+			if (priv->chip_type != MWL8964 && sta &&
+			    (key->flags & IEEE80211_KEY_FLAG_PAIRWISE) &&
+			    atomic64_read(&key->tx_pn) < mwl_dev_get_sta(sta)->tx_pn)
+				atomic64_set(&key->tx_pn,
+					     mwl_dev_get_sta(sta)->tx_pn);
 			/* The 88W8964 firmware encrypts data frames only:
 			 * mac80211 encrypts protected management frames, and
 			 * they go out on the management queue, which the
@@ -1179,6 +1189,7 @@ static int mwl_mac80211_set_key(struct ieee80211_hw *hw,
 		if (sta && (key->flags & IEEE80211_KEY_FLAG_PAIRWISE)) {
 			sta_info = mwl_dev_get_sta(sta);
 			sta_info->is_key_set = false;
+			sta_info->tx_pn = atomic64_read(&key->tx_pn);
 		}
 	}
 

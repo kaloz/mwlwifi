@@ -580,6 +580,7 @@ struct mwl_sta {
 	struct mwl_tx_ba_hist ba_hist;
 	bool is_amsdu_allowed;
 	bool is_key_set;
+	u64 tx_pn; /* 88W8864: last packet number of the pairwise key */
 	/* 88W8964: type of encryption that the slot of this station got */
 	u8 encr_type;
 	/* for amsdu aggregation */
