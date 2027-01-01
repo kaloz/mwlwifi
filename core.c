@@ -17,14 +17,15 @@
 
 #include <linux/etherdevice.h>
 #include <linux/of_net.h>
+#include <linux/property.h>
 
 #include "sysadpt.h"
 #include "core.h"
-#include "vendor_cmd.h"
 #include "thermal.h"
 #include "debugfs.h"
 #include "hif/fwcmd.h"
 #include "hif/hif-ops.h"
+#include "compat.h"
 
 #define INVALID_WATCHDOG 0xAA
 
@@ -116,17 +117,18 @@ static const u32 cipher_suites[] = {
 };
 
 static const u32 cipher_suites_8964[] = {
-		WLAN_CIPHER_SUITE_WEP40,
-		WLAN_CIPHER_SUITE_WEP104,
-		WLAN_CIPHER_SUITE_TKIP,
-		WLAN_CIPHER_SUITE_CCMP,
-		WLAN_CIPHER_SUITE_CCMP_256,
-		WLAN_CIPHER_SUITE_GCMP,
-		WLAN_CIPHER_SUITE_GCMP_256,
-		WLAN_CIPHER_SUITE_AES_CMAC,
-		WLAN_CIPHER_SUITE_BIP_CMAC_256,
-		WLAN_CIPHER_SUITE_BIP_GMAC_128,
-		WLAN_CIPHER_SUITE_BIP_GMAC_256,
+	WLAN_CIPHER_SUITE_WEP40,
+	WLAN_CIPHER_SUITE_WEP104,
+	WLAN_CIPHER_SUITE_TKIP,
+	WLAN_CIPHER_SUITE_CCMP,
+	WLAN_CIPHER_SUITE_CCMP_256,
+	WLAN_CIPHER_SUITE_GCMP,
+	WLAN_CIPHER_SUITE_GCMP_256,
+	/* Software encryption only. */
+	WLAN_CIPHER_SUITE_AES_CMAC,
+	WLAN_CIPHER_SUITE_BIP_CMAC_256,
+	WLAN_CIPHER_SUITE_BIP_GMAC_128,
+	WLAN_CIPHER_SUITE_BIP_GMAC_256,
 };
 
 static const struct ieee80211_iface_limit ap_if_limits[] = {
@@ -140,6 +142,28 @@ static const struct ieee80211_iface_limit ap_if_limits[] = {
 static const struct ieee80211_iface_combination ap_if_comb = {
 	.limits = ap_if_limits,
 	.n_limits = ARRAY_SIZE(ap_if_limits),
+	.max_interfaces = SYSADPT_NUM_OF_AP,
+	.num_different_channels = 1,
+	.radar_detect_widths =	BIT(NL80211_CHAN_WIDTH_20_NOHT) |
+				BIT(NL80211_CHAN_WIDTH_20) |
+				BIT(NL80211_CHAN_WIDTH_40) |
+				BIT(NL80211_CHAN_WIDTH_80) |
+				BIT(NL80211_CHAN_WIDTH_160),
+};
+
+/* The Marvell firmware of the 88W8864 builds the header of data frames
+ * itself and has no mesh control field, so peering works but no data
+ * passes. The 88W8964 sends mesh data as raw frames instead, and the open
+ * firmware of the 88W8864 supports mesh.
+ */
+static const struct ieee80211_iface_limit ap_if_limits_no_mesh[] = {
+	{ .max = SYSADPT_NUM_OF_AP, .types = BIT(NL80211_IFTYPE_AP) },
+	{ .max = SYSADPT_NUM_OF_CLIENT, .types = BIT(NL80211_IFTYPE_STATION) },
+};
+
+static const struct ieee80211_iface_combination ap_if_comb_no_mesh = {
+	.limits = ap_if_limits_no_mesh,
+	.n_limits = ARRAY_SIZE(ap_if_limits_no_mesh),
 	.max_interfaces = SYSADPT_NUM_OF_AP,
 	.num_different_channels = 1,
 	.radar_detect_widths =	BIT(NL80211_CHAN_WIDTH_20_NOHT) |
@@ -168,94 +192,88 @@ static const struct region_code_mapping regmap[] = {
 
 static int mwl_prepare_cmd_buf(struct mwl_priv *priv)
 {
-	priv->pcmd_buf =
-		(unsigned short *)dmam_alloc_coherent(priv->dev,
-						      CMD_BUF_SIZE,
-						      &priv->pphys_cmd_buf,
-						      GFP_KERNEL);
+	priv->pcmd_buf = dmam_alloc_coherent(priv->dev,
+					      MWL_CMD_BUF_SIZE,
+					      &priv->pphys_cmd_buf,
+					      GFP_KERNEL);
 	if (!priv->pcmd_buf) {
 		wiphy_err(priv->hw->wiphy,
 			  "cannot alloc memory for command buffer\n");
-		goto err;
+		return -ENOMEM;
 	}
 	wiphy_debug(priv->hw->wiphy,
-		    "priv->pcmd_buf = %p  priv->pphys_cmd_buf = %p\n",
-		    priv->pcmd_buf,
-		    (void *)priv->pphys_cmd_buf);
-	memset(priv->pcmd_buf, 0x00, CMD_BUF_SIZE);
+		    "priv->pcmd_buf = %p  priv->pphys_cmd_buf = %pad\n",
+		    priv->pcmd_buf, &priv->pphys_cmd_buf);
 
 	return 0;
+}
 
-err:
-	wiphy_err(priv->hw->wiphy, "command buffer alloc fail\n");
+/* The open-source 88W8864 firmware announces itself by its release number
+ * (7.2.240.x); each feature the driver relies on came with a given patch
+ * level of it.
+ */
+static bool mwl_open_fw_at_least(struct mwl_priv *priv, u32 patch)
+{
+	u32 rel = priv->hw_data.fw_release_num;
 
-	return -EIO;
+	return priv->chip_type == MWL8864 &&
+	       (rel & MWL_OPEN_FW_MASK) == MWL_OPEN_FW_RELEASE &&
+	       (rel & ~MWL_OPEN_FW_MASK) >= patch;
 }
 
 static int mwl_init_firmware(struct mwl_priv *priv, const char *fw_name)
 {
-	int rc = 0;
+	int rc;
 
-	rc = request_firmware((const struct firmware **)&priv->fw_ucode,
-			      fw_name, priv->dev);
-
+	rc = request_firmware(&priv->fw_ucode, fw_name, priv->dev);
 	if (rc) {
 		wiphy_err(priv->hw->wiphy,
 			  "cannot find firmware image <%s>\n", fw_name);
-		goto err_load_fw;
+		return rc;
 	}
 
 	rc = mwl_hif_download_firmware(priv->hw);
 	if (rc) {
 		wiphy_err(priv->hw->wiphy,
 			  "cannot download firmware image <%s>\n", fw_name);
-		goto err_download_fw;
+		release_firmware(priv->fw_ucode);
+		return rc;
 	}
 
-	return rc;
-
-err_download_fw:
-
-	release_firmware(priv->fw_ucode);
-
-err_load_fw:
-
-	wiphy_err(priv->hw->wiphy, "firmware init fail\n");
-
-	return rc;
+	return 0;
 }
 
-static void mwl_process_of_dts(struct mwl_priv *priv)
+/* The PCI core attaches the device's node, a child of the PCIe port with
+ * a matching reg, to the device's fwnode. Older device trees describe the
+ * radio in a "mwlwifi" node of the port instead, without a reg: the PCI
+ * core leaves that one alone, so look for it among the port's children.
+ */
+static struct fwnode_handle *mwl_get_fwnode(struct device *dev)
 {
-#ifdef CONFIG_OF
-	struct property *prop;
-	u32 chainmask[2];
-	bool legacy_dt = true;
+	if (dev_fwnode(dev))
+		return fwnode_handle_get(dev_fwnode(dev));
 
-	/* of_find_node_by_name() drops a reference on the node it starts
-	 * from, so take one for it.
-	 */
-	priv->dt_node =
-		of_find_node_by_name(of_node_get(mwl_hif_device_node(priv->hw)),
-				     "mwlwifi");
-	if (!priv->dt_node && priv->dev) {
-		priv->dt_node = of_node_get(dev_of_node(priv->dev));
-		legacy_dt = false;
-	}
-	if (!priv->dt_node)
+	return dev->parent ?
+	       device_get_named_child_node(dev->parent, "mwlwifi") : NULL;
+}
+
+static void mwl_process_fw_props(struct mwl_priv *priv)
+{
+	struct fwnode_handle *node = mwl_get_fwnode(priv->dev);
+	u32 chainmask[2];
+
+	if (!node)
 		return;
 
-	/* look for all matching property names */
-	for_each_property_of_node(priv->dt_node, prop) {
-		if (strcmp(prop->name, "marvell,2ghz") == 0)
-			priv->disable_2g = true;
-		if (strcmp(prop->name, "marvell,5ghz") == 0)
-			priv->disable_5g = true;
-	}
+	/* An older device tree disables a band by the presence of its
+	 * property; ieee80211-freq-limit has replaced both.
+	 */
+	priv->disable_2g = fwnode_property_present(node, "marvell,2ghz");
+	priv->disable_5g = fwnode_property_present(node, "marvell,5ghz");
 
 	/* <tx rx>; ignored unless both cells are present */
-	if (!of_property_read_u32_array(priv->dt_node, "marvell,chainmask",
-					chainmask, ARRAY_SIZE(chainmask))) {
+	if (!fwnode_property_read_u32_array(node, "marvell,chainmask",
+					    chainmask, ARRAY_SIZE(chainmask))) {
 		if (chainmask[0] == 2)
 			priv->antenna_tx = ANTENNA_TX_2;
 		else if (chainmask[0] == 3)
@@ -267,153 +285,161 @@ static void mwl_process_of_dts(struct mwl_priv *priv)
 			priv->antenna_rx = ANTENNA_RX_3;
 	}
 
-	if (legacy_dt)
-		priv->pwr_node = of_find_node_by_name(of_node_get(priv->dt_node),
-						      "marvell,powertable");
-	else
-		priv->pwr_node = of_get_child_by_name(priv->dt_node,
-						      "marvell,powertable");
-#endif
+	priv->pwr_node = fwnode_get_named_child_node(node,
+						     "marvell,powertable");
+	fwnode_handle_put(node);
 }
 
-#define MWL_PWR_TBL_ENTRY_SIZE \
-	((int)sizeof(__be32) * (2 + SYSADPT_TX_POWER_LEVEL_TOTAL + 2))
+/* Each power table entry is channel, setcap, the power levels, cdd and
+ * txantenna2, one cell each.
+ */
+#define MWL_PWR_TBL_ENTRY_CELLS (2 + SYSADPT_TX_POWER_LEVEL_TOTAL + 2)
+
+/* Pick the power table the way mt76 picks its power-limits node: the
+ * first child of marvell,powertable whose "country" or "regdomain" string
+ * list names the new country or DFS region, else the last child with
+ * neither property.
+ */
+static struct fwnode_handle *mwl_find_pwr_node(struct mwl_priv *priv,
+					       const char *alpha2)
+{
+	static const char *const region_names[] = {
+		[NL80211_DFS_FCC] = "FCC",
+		[NL80211_DFS_ETSI] = "ETSI",
+		[NL80211_DFS_JP] = "JP",
+	};
+	struct fwnode_handle *cur, *fallback = NULL;
+	const char *region = NULL;
+
+	if (priv->dfs_region < ARRAY_SIZE(region_names))
+		region = region_names[priv->dfs_region];
+
+	fwnode_for_each_child_node(priv->pwr_node, cur) {
+		if (!fwnode_property_present(cur, "country") &&
+		    !fwnode_property_present(cur, "regdomain")) {
+			fwnode_handle_put(fallback);
+			fallback = fwnode_handle_get(cur);
+			continue;
+		}
+
+		if (fwnode_property_match_string(cur, "country", alpha2) >= 0 ||
+		    (region &&
+		     fwnode_property_match_string(cur, "regdomain", region) >= 0)) {
+			fwnode_handle_put(fallback);
+			return cur;
+		}
+	}
+
+	return fallback;
+}
+
+static void mwl_dump_pwr_tbl(struct mwl_priv *priv, struct fwnode_handle *fw,
+			     const char *prop, int entries)
+{
+	char buf[SYSADPT_TX_POWER_LEVEL_TOTAL * 5 + 1];
+	int i, j, len;
+
+	wiphy_debug(priv->hw->wiphy, "power table: %pfw %s\n", fw,
+		    prop);
+	for (i = 0; i < entries; i++) {
+		struct mwl_tx_pwr_tbl *tbl = &priv->tx_pwr_tbl[i];
+
+		wiphy_debug(priv->hw->wiphy, "Channel: %d: 0x%x 0x%x 0x%x\n",
+			    tbl->channel, tbl->setcap, tbl->cdd,
+			    tbl->txantenna2);
+		buf[0] = '\0';
+		len = 0;
+		for (j = 0; j < SYSADPT_TX_POWER_LEVEL_TOTAL; j++)
+			len += scnprintf(buf + len, sizeof(buf) - len, "%x ",
+					 tbl->tx_power[j]);
+		wiphy_debug(priv->hw->wiphy, "%s\n", buf);
+	}
+}
+
+static void mwl_parse_pwr_tbl(struct mwl_priv *priv, struct fwnode_handle *fw,
+			      const char *prop)
+{
+	u32 *cells __free(kfree) = NULL;
+	const u32 *val;
+	int count, entries, i, j;
+
+	count = fwnode_property_count_u32(fw, prop);
+	entries = min_t(int, count / MWL_PWR_TBL_ENTRY_CELLS,
+			SYSADPT_MAX_NUM_CHANNELS);
+	if (entries <= 0)
+		return;
+
+	count = entries * MWL_PWR_TBL_ENTRY_CELLS;
+	cells = kmalloc_array(count, sizeof(*cells), GFP_KERNEL);
+	if (!cells ||
+	    fwnode_property_read_u32_array(fw, prop, cells, count))
+		return;
+
+	memset(priv->tx_pwr_tbl, 0, sizeof(priv->tx_pwr_tbl));
+
+	val = cells;
+	for (i = 0; i < entries; i++) {
+		struct mwl_tx_pwr_tbl *tbl = &priv->tx_pwr_tbl[i];
+
+		tbl->channel = *val++;
+		tbl->setcap = *val++;
+		for (j = 0; j < SYSADPT_TX_POWER_LEVEL_TOTAL; j++)
+			tbl->tx_power[j] = *val++;
+		tbl->cdd = !!*val++;
+		tbl->txantenna2 = *val++;
+	}
+
+	mwl_dump_pwr_tbl(priv, fw, prop, entries);
+}
+
+/* Replace the power table with the device tree one for the new region.
+ * Only complete entries that fit in the table are loaded.
+ */
+static void mwl_load_pwr_tbl(struct mwl_priv *priv, const char *alpha2)
+{
+	const char *region = priv->dfs_region == NL80211_DFS_ETSI ? "ETSI" :
+								    "FCC";
+	struct fwnode_handle *fw;
+
+	if (!priv->pwr_node)
+		return;
+
+	fw = mwl_find_pwr_node(priv, alpha2);
+	if (fw) {
+		mwl_parse_pwr_tbl(priv, fw, "table");
+		fwnode_handle_put(fw);
+		return;
+	}
+
+	/* An older device tree has one property per table instead of a node,
+	 * named after a country, FCC or ETSI.
+	 */
+	mwl_parse_pwr_tbl(priv, priv->pwr_node,
+			  fwnode_property_present(priv->pwr_node, alpha2) ?
+			  alpha2 : region);
+}
 
 static void mwl_reg_notifier(struct wiphy *wiphy,
 			     struct regulatory_request *request)
 {
-	struct ieee80211_hw *hw;
-	struct mwl_priv *priv;
-#ifdef CONFIG_OF
-	struct property *prop;
-	struct property *fcc_prop = NULL;
-	struct property *etsi_prop = NULL;
-	struct property *specific_prop = NULL;
-	u32 prop_value;
-	int i, j, k;
-#endif
-
-	hw = wiphy_to_ieee80211_hw(wiphy);
-	priv = hw->priv;
+	struct ieee80211_hw *hw = wiphy_to_ieee80211_hw(wiphy);
+	struct mwl_priv *priv = hw->priv;
 
 	if (priv->forbidden_setting) {
-		/* The firmware keeps its own power table either way, but a
-		 * region code missing from regmap[] gives no country to
-		 * hint.
+		/* The firmware keeps its own power table either way, so
+		 * push its country back on any other one. A region code
+		 * missing from regmap[] gives no country to hint.
 		 */
-		if (!priv->fw_alpha2[0])
-			return;
-		if (!priv->regulatory_set) {
+		if (priv->fw_alpha2[0] &&
+		    (!priv->regulatory_set ||
+		     memcmp(priv->fw_alpha2, request->alpha2, 2)))
 			regulatory_hint(wiphy, priv->fw_alpha2);
-			priv->regulatory_set = true;
-		} else {
-			if (memcmp(priv->fw_alpha2, request->alpha2, 2))
-				regulatory_hint(wiphy, priv->fw_alpha2);
-		}
+		priv->regulatory_set = true;
 		return;
 	}
 
 	priv->dfs_region = request->dfs_region;
-
-#ifdef CONFIG_OF
-	if (priv->pwr_node) {
-		for_each_property_of_node(priv->pwr_node, prop) {
-			if (strcmp(prop->name, "FCC") == 0)
-				fcc_prop = prop;
-			if (strcmp(prop->name, "ETSI") == 0)
-				etsi_prop = prop;
-			if ((prop->name[0] == request->alpha2[0]) &&
-			    (prop->name[1] == request->alpha2[1]))
-				specific_prop = prop;
-		}
-
-		prop = NULL;
-
-		if (specific_prop) {
-			prop = specific_prop;
-		} else {
-			if (priv->dfs_region == NL80211_DFS_ETSI)
-				prop = etsi_prop;
-			else
-				prop = fcc_prop;
-		}
-
-		if (prop) {
-			/* Reset the whole table */
-			for (i = 0; i < SYSADPT_MAX_NUM_CHANNELS; i++)
-				memset(&priv->tx_pwr_tbl[i], 0,
-				       sizeof(struct mwl_tx_pwr_tbl));
-
-			/* Load related power table: each entry is channel,
-			 * setcap, the power levels, cdd and txantenna2.
-			 * Only load complete entries that fit in the table.
-			 */
-			i = 0;
-			j = 0;
-			while (prop->length - i >= MWL_PWR_TBL_ENTRY_SIZE &&
-			       j < SYSADPT_MAX_NUM_CHANNELS) {
-				prop_value =
-					be32_to_cpu(*(__be32 *)
-						    (prop->value + i));
-				priv->tx_pwr_tbl[j].channel = prop_value;
-				i += 4;
-				prop_value =
-					be32_to_cpu(*(__be32 *)
-						    (prop->value + i));
-				priv->tx_pwr_tbl[j].setcap = prop_value;
-				i += 4;
-				for (k = 0; k < SYSADPT_TX_POWER_LEVEL_TOTAL;
-				     k++) {
-					prop_value =
-						be32_to_cpu(*(__be32 *)
-							    (prop->value + i));
-					priv->tx_pwr_tbl[j].tx_power[k] =
-						prop_value;
-					i += 4;
-				}
-				prop_value =
-					be32_to_cpu(*(__be32 *)
-						    (prop->value + i));
-				priv->tx_pwr_tbl[j].cdd =
-					(prop_value == 0) ? false : true;
-				i += 4;
-				prop_value =
-					be32_to_cpu(*(__be32 *)
-						    (prop->value + i));
-				priv->tx_pwr_tbl[j].txantenna2 = prop_value;
-				i += 4;
-				j++;
-			}
-
-			/* Dump loaded power tabel */
-			wiphy_debug(hw->wiphy, "regdomain: %s\n", prop->name);
-			for (i = 0; i < SYSADPT_MAX_NUM_CHANNELS; i++) {
-				struct mwl_tx_pwr_tbl *pwr_tbl;
-				char disp_buf[SYSADPT_TX_POWER_LEVEL_TOTAL * 5 + 1];
-				int disp_len = 0;
-
-				pwr_tbl = &priv->tx_pwr_tbl[i];
-				if (pwr_tbl->channel == 0)
-					break;
-				wiphy_debug(hw->wiphy,
-					    "Channel: %d: 0x%x 0x%x 0x%x\n",
-					    pwr_tbl->channel,
-					    pwr_tbl->setcap,
-					    pwr_tbl->cdd,
-					    pwr_tbl->txantenna2);
-				disp_buf[0] = '\0';
-				for (j = 0; j < SYSADPT_TX_POWER_LEVEL_TOTAL;
-				     j++) {
-					disp_len += scnprintf(disp_buf + disp_len,
-							      sizeof(disp_buf) -
-							      disp_len, "%x ",
-							      pwr_tbl->tx_power[j]);
-				}
-				wiphy_debug(hw->wiphy, "%s\n", disp_buf);
-			}
-		}
-	}
-#endif
+	mwl_load_pwr_tbl(priv, request->alpha2);
 }
 
 static void mwl_regd_init(struct mwl_priv *priv)
@@ -571,30 +597,37 @@ static void mwl_set_vht_caps(struct mwl_priv *priv,
 	if (band->vht_cap.cap & (IEEE80211_VHT_CAP_SU_BEAMFORMEE_CAPABLE |
 	    IEEE80211_VHT_CAP_MU_BEAMFORMEE_CAPABLE)) {
 		band->vht_cap.cap |=
-			((rx_chains - 1) <<
-			IEEE80211_VHT_CAP_BEAMFORMEE_STS_SHIFT) &
-			IEEE80211_VHT_CAP_BEAMFORMEE_STS_MASK;
+			FIELD_PREP(IEEE80211_VHT_CAP_BEAMFORMEE_STS_MASK,
+				   rx_chains - 1);
 	}
 
 	if (band->vht_cap.cap & (IEEE80211_VHT_CAP_SU_BEAMFORMER_CAPABLE |
 	    IEEE80211_VHT_CAP_MU_BEAMFORMER_CAPABLE)) {
 		band->vht_cap.cap |=
-			((tx_chains - 1) <<
-			IEEE80211_VHT_CAP_SOUNDING_DIMENSIONS_SHIFT) &
-			IEEE80211_VHT_CAP_SOUNDING_DIMENSIONS_MASK;
+			FIELD_PREP(IEEE80211_VHT_CAP_SOUNDING_DIMENSIONS_MASK,
+				   tx_chains - 1);
 	}
 }
 
-static bool mwl_band_has_available_channels(const struct ieee80211_supported_band *sband)
+/* Rebuild the HT and VHT capabilities of the bands for the current
+ * antenna_tx and antenna_rx.
+ */
+void mwl_update_stream_caps(struct mwl_priv *priv)
 {
+	struct ieee80211_supported_band *bands[] = {
+		priv->disable_2g ? NULL : &priv->band_24,
+		priv->disable_5g ? NULL : &priv->band_50,
+	};
 	int i;
 
-	for (i = 0; i < sband->n_channels; i++) {
-		if (!(sband->channels[i].flags & IEEE80211_CHAN_DISABLED))
-			return true;
+	for (i = 0; i < ARRAY_SIZE(bands); i++) {
+		if (!bands[i])
+			continue;
+		memset(&bands[i]->ht_cap, 0, sizeof(bands[i]->ht_cap));
+		memset(&bands[i]->vht_cap, 0, sizeof(bands[i]->vht_cap));
+		mwl_set_ht_caps(priv, bands[i]);
+		mwl_set_vht_caps(priv, bands[i]);
 	}
-
-	return false;
 }
 
 static void mwl_set_caps(struct mwl_priv *priv)
@@ -604,58 +637,64 @@ static void mwl_set_caps(struct mwl_priv *priv)
 	hw = priv->hw;
 
 	/* set up band information for 2.4G */
-	if (!priv->disable_2g) {
-		BUILD_BUG_ON(sizeof(priv->channels_24) !=
-			     sizeof(mwl_channels_24));
-		memcpy(priv->channels_24, mwl_channels_24,
-		       sizeof(mwl_channels_24));
+	BUILD_BUG_ON(sizeof(priv->channels_24) != sizeof(mwl_channels_24));
+	memcpy(priv->channels_24, mwl_channels_24, sizeof(mwl_channels_24));
 
-		BUILD_BUG_ON(sizeof(priv->rates_24) != sizeof(mwl_rates_24));
-		memcpy(priv->rates_24, mwl_rates_24, sizeof(mwl_rates_24));
+	BUILD_BUG_ON(sizeof(priv->rates_24) != sizeof(mwl_rates_24));
+	memcpy(priv->rates_24, mwl_rates_24, sizeof(mwl_rates_24));
 
-		priv->band_24.band = NL80211_BAND_2GHZ;
-		priv->band_24.channels = priv->channels_24;
-		priv->band_24.n_channels = ARRAY_SIZE(mwl_channels_24);
-		priv->band_24.bitrates = priv->rates_24;
-		priv->band_24.n_bitrates = ARRAY_SIZE(mwl_rates_24);
+	priv->band_24.band = NL80211_BAND_2GHZ;
+	priv->band_24.channels = priv->channels_24;
+	priv->band_24.n_channels = ARRAY_SIZE(mwl_channels_24);
+	priv->band_24.bitrates = priv->rates_24;
+	priv->band_24.n_bitrates = ARRAY_SIZE(mwl_rates_24);
 
-		mwl_set_ht_caps(priv, &priv->band_24);
-		mwl_set_vht_caps(priv, &priv->band_24);
-
-		hw->wiphy->bands[NL80211_BAND_2GHZ] = &priv->band_24;
-	}
+	hw->wiphy->bands[NL80211_BAND_2GHZ] = &priv->band_24;
 
 	/* set up band information for 5G */
-	if (!priv->disable_5g) {
-		BUILD_BUG_ON(sizeof(priv->channels_50) !=
-			     sizeof(mwl_channels_50));
-		memcpy(priv->channels_50, mwl_channels_50,
-		       sizeof(mwl_channels_50));
+	BUILD_BUG_ON(sizeof(priv->channels_50) != sizeof(mwl_channels_50));
+	memcpy(priv->channels_50, mwl_channels_50, sizeof(mwl_channels_50));
 
-		BUILD_BUG_ON(sizeof(priv->rates_50) != sizeof(mwl_rates_50));
-		memcpy(priv->rates_50, mwl_rates_50, sizeof(mwl_rates_50));
+	BUILD_BUG_ON(sizeof(priv->rates_50) != sizeof(mwl_rates_50));
+	memcpy(priv->rates_50, mwl_rates_50, sizeof(mwl_rates_50));
 
-		priv->band_50.band = NL80211_BAND_5GHZ;
-		priv->band_50.channels = priv->channels_50;
-		priv->band_50.n_channels = ARRAY_SIZE(mwl_channels_50);
-		priv->band_50.bitrates = priv->rates_50;
-		priv->band_50.n_bitrates = ARRAY_SIZE(mwl_rates_50);
+	priv->band_50.band = NL80211_BAND_5GHZ;
+	priv->band_50.channels = priv->channels_50;
+	priv->band_50.n_channels = ARRAY_SIZE(mwl_channels_50);
+	priv->band_50.bitrates = priv->rates_50;
+	priv->band_50.n_bitrates = ARRAY_SIZE(mwl_rates_50);
 
-		mwl_set_ht_caps(priv, &priv->band_50);
-		mwl_set_vht_caps(priv, &priv->band_50);
+	hw->wiphy->bands[NL80211_BAND_5GHZ] = &priv->band_50;
 
-		hw->wiphy->bands[NL80211_BAND_5GHZ] = &priv->band_50;
-	}
+	mwl_update_stream_caps(priv);
+}
 
-	wiphy_read_of_freq_limits(hw->wiphy);
-	if (hw->wiphy->bands[NL80211_BAND_2GHZ] &&
-	    !mwl_band_has_available_channels(&priv->band_24)) {
-		hw->wiphy->bands[NL80211_BAND_2GHZ] = NULL;
+static bool mwl_band_usable(const struct ieee80211_supported_band *sband)
+{
+	int i;
+
+	for (i = 0; i < sband->n_channels; i++)
+		if (!(sband->channels[i].flags & IEEE80211_CHAN_DISABLED))
+			return true;
+
+	return false;
+}
+
+/* ieee80211-freq-limit only disables the channels outside it. Drop a band
+ * left without any, so that it isn't advertised to user space.
+ */
+static void mwl_apply_freq_limits(struct mwl_priv *priv)
+{
+	struct wiphy *wiphy = priv->hw->wiphy;
+
+	wiphy_read_of_freq_limits(wiphy);
+
+	if (priv->disable_2g || !mwl_band_usable(&priv->band_24)) {
+		wiphy->bands[NL80211_BAND_2GHZ] = NULL;
 		priv->disable_2g = true;
 	}
-	if (hw->wiphy->bands[NL80211_BAND_5GHZ] &&
-	    !mwl_band_has_available_channels(&priv->band_50)) {
-		hw->wiphy->bands[NL80211_BAND_5GHZ] = NULL;
+	if (priv->disable_5g || !mwl_band_usable(&priv->band_50)) {
+		wiphy->bands[NL80211_BAND_5GHZ] = NULL;
 		priv->disable_5g = true;
 	}
 }
@@ -684,7 +723,7 @@ static void mwl_watchdog_ba_events(struct work_struct *work)
 	if (rc)
 		return;
 
-	spin_lock_bh(&priv->stream_lock);
+	guard(spinlock_bh)(&priv->stream_lock);
 
 	/* the bitmap is the hw queue number.  Map it to the ampdu queue. */
 	if (bitmap != INVALID_WATCHDOG) {
@@ -697,7 +736,6 @@ static void mwl_watchdog_ba_events(struct work_struct *work)
 
 		if (bitmap != 0xFF) {
 			if (stream_index >= priv->ampdu_num) {
-				spin_unlock_bh(&priv->stream_lock);
 				wiphy_warn(priv->hw->wiphy,
 					   "BA watchdog: bad queue %u\n", bitmap);
 				return;
@@ -723,8 +761,6 @@ static void mwl_watchdog_ba_events(struct work_struct *work)
 			}
 		}
 	}
-
-	spin_unlock_bh(&priv->stream_lock);
 }
 
 static void mwl_account_handle(struct work_struct *work)
@@ -748,20 +784,19 @@ static void mwl_wds_check_handle(struct work_struct *work)
 	/* The station can be removed as soon as sta_lock is dropped, so
 	 * take what the firmware command needs while holding it.
 	 */
-	spin_lock_bh(&priv->sta_lock);
-	list_for_each_entry(sta_info, &priv->sta_list, list) {
-		if (sta_info->wds)
-			continue;
-		sta = container_of((void *)sta_info, struct ieee80211_sta,
-				   drv_priv);
-		if (ether_addr_equal(sta->addr, priv->wds_check_sta)) {
-			ether_addr_copy(addr, sta->addr);
-			macid = sta_info->mwl_vif->macid;
-			wds_sta = true;
-			break;
+	scoped_guard(spinlock_bh, &priv->sta_lock) {
+		list_for_each_entry(sta_info, &priv->sta_list, list) {
+			if (sta_info->wds)
+				continue;
+			sta = mwl_sta_to_ieee80211(sta_info);
+			if (ether_addr_equal(sta->addr, priv->wds_check_sta)) {
+				ether_addr_copy(addr, sta->addr);
+				macid = sta_info->mwl_vif->macid;
+				wds_sta = true;
+				break;
+			}
 		}
 	}
-	spin_unlock_bh(&priv->sta_lock);
 
 	/* Mark the station only once the firmware has taken it, so that a
 	 * later 4-address frame retries a failed command.
@@ -771,16 +806,15 @@ static void mwl_wds_check_handle(struct work_struct *work)
 				       "failed to set %pM as WDS station\n",
 				       addr);
 	} else if (wds_sta) {
-		spin_lock_bh(&priv->sta_lock);
-		list_for_each_entry(sta_info, &priv->sta_list, list) {
-			sta = container_of((void *)sta_info,
-					   struct ieee80211_sta, drv_priv);
-			if (ether_addr_equal(sta->addr, addr)) {
-				sta_info->wds = true;
-				break;
+		scoped_guard(spinlock_bh, &priv->sta_lock) {
+			list_for_each_entry(sta_info, &priv->sta_list, list) {
+				sta = mwl_sta_to_ieee80211(sta_info);
+				if (ether_addr_equal(sta->addr, addr)) {
+					WRITE_ONCE(sta_info->wds, true);
+					break;
+				}
 			}
 		}
-		spin_unlock_bh(&priv->sta_lock);
 	}
 
 	WRITE_ONCE(priv->wds_check, false);
@@ -799,22 +833,21 @@ static void mwl_chnl_switch_event(struct work_struct *work)
 		return;
 	}
 
-	spin_lock_bh(&priv->vif_lock);
-	list_for_each_entry(mwl_vif, &priv->vif_list, list) {
-		vif = container_of((void *)mwl_vif, struct ieee80211_vif,
-				   drv_priv);
+	scoped_guard(spinlock_bh, &priv->vif_lock) {
+		list_for_each_entry(mwl_vif, &priv->vif_list, list) {
+			vif = mwl_vif_to_ieee80211(mwl_vif);
 
-		if (vif->bss_conf.csa_active) {
-			/* The beacon is only given to the firmware once,
-			 * and its HT/VHT operation elements still describe
-			 * the old channel. Take the one mac80211 sets after
-			 * the switch.
-			 */
-			mwl_vif->set_beacon = false;
-			ieee80211_csa_finish(vif, 0);
+			if (vif->bss_conf.csa_active) {
+				/* The beacon is only given to the firmware once,
+				 * and its HT/VHT operation elements still describe
+				 * the old channel. Take the one mac80211 sets after
+				 * the switch.
+				 */
+				mwl_vif->set_beacon = false;
+				ieee80211_csa_finish(vif, 0);
+			}
 		}
 	}
-	spin_unlock_bh(&priv->vif_lock);
 
 	wiphy_info(priv->hw->wiphy, "channel switch is done\n");
 
@@ -847,8 +880,7 @@ static void timer_routine(struct timer_list *t)
 
 	mwl_hif_timer_routine(hw);
 
-	mod_timer(&priv->period_timer, jiffies +
-		  msecs_to_jiffies(SYSADPT_TIMER_WAKEUP_TIME));
+	mod_timer(&priv->period_timer, jiffies + priv->timer_period);
 }
 
 static int mwl_wl_init(struct mwl_priv *priv)
@@ -867,25 +899,54 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	ieee80211_hw_set(hw, SIGNAL_DBM);
 	ieee80211_hw_set(hw, HAS_RATE_CONTROL);
 
-	/* Ask mac80211 not to trigger PS mode
-	 * based on PM bit of incoming frames.
-	 */
-	ieee80211_hw_set(hw, AP_LINK_PS);
-
 	ieee80211_hw_set(hw, SUPPORTS_PER_STA_GTK);
+	/* The fast path builds the same headers; TKIP keys, which need
+	 * the MIC from mac80211, keep using the slow path.
+	 */
+	ieee80211_hw_set(hw, SUPPORT_FAST_XMIT);
+	/* TX only writes the 802.11 header mac80211 built and the headroom
+	 * before it, and maps frames to the device read-only; the A-MSDUs
+	 * of the 88W8864 are built in a new skb.
+	 */
+	ieee80211_hw_set(hw, SUPPORTS_CLONED_SKBS);
 	ieee80211_hw_set(hw, MFP_CAPABLE);
+	/* A station associating to an 802.11h AP sends Power Capability
+	 * and Supported Channels; the firmware already does 802.11h for
+	 * the AP's beacons.
+	 */
+	ieee80211_hw_set(hw, SPECTRUM_MGMT);
 
 	hw->wiphy->flags |= WIPHY_FLAG_IBSS_RSN;
 	hw->wiphy->flags |= WIPHY_FLAG_HAS_CHANNEL_SWITCH;
 	hw->wiphy->flags |= WIPHY_FLAG_SUPPORTS_TDLS;
-	hw->wiphy->flags |= WIPHY_FLAG_AP_UAPSD;
+
+	/* mac80211 monitors the signal itself, as beacons aren't filtered. */
+	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_CQM_RSSI_LIST);
+
 	if (priv->chip_type == MWL8964) {
 		hw->wiphy->cipher_suites = cipher_suites_8964;
 		hw->wiphy->n_cipher_suites = ARRAY_SIZE(cipher_suites_8964);
+		/* It pulls frames through mac80211's scheduler and reports
+		 * the airtime of every PPDU in its accounting records.
+		 */
+		wiphy_ext_feature_set(hw->wiphy,
+				      NL80211_EXT_FEATURE_AIRTIME_FAIRNESS);
+		/* The frames in flight are counted for all stations together:
+		 * without a limit in airtime for each, a slow one fills the
+		 * firmware and a fast one waits behind it.
+		 */
+		wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_AQL);
 	} else {
 		hw->wiphy->cipher_suites = cipher_suites;
 		hw->wiphy->n_cipher_suites = ARRAY_SIZE(cipher_suites);
+		/* The 88W8864 pulls frames too, and its driver computes the
+		 * airtime.
+		 */
+		if (priv->chip_type == MWL8864)
+			wiphy_ext_feature_set(hw->wiphy,
+					      NL80211_EXT_FEATURE_AIRTIME_FAIRNESS);
 	}
+
 	hw->vif_data_size = sizeof(struct mwl_vif);
 	hw->sta_data_size = sizeof(struct mwl_sta);
 
@@ -905,7 +966,7 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	priv->wmm_enabled = false;
 	priv->powinited = 0;
 	priv->wds_check = false;
-	priv->dfs_test = false;
+	priv->timer_period = msecs_to_jiffies(SYSADPT_TIMER_WAKEUP_TIME);
 	priv->csa_active = false;
 	priv->dfs_chirp_count_min = 5;
 	priv->dfs_chirp_time_interval = 1000;
@@ -916,6 +977,8 @@ static int mwl_wl_init(struct mwl_priv *priv)
 
 	/* Handle watchdog ba events */
 	INIT_WORK(&priv->heartbeat_handle, mwl_heartbeat_handle);
+	skb_queue_head_init(&priv->delba_queue);
+	wiphy_work_init(&priv->delba_work, mwl_delba_work);
 	INIT_WORK(&priv->watchdog_ba_handle, mwl_watchdog_ba_events);
 	INIT_WORK(&priv->account_handle, mwl_account_handle);
 	INIT_WORK(&priv->wds_check_handle, mwl_wds_check_handle);
@@ -928,10 +991,8 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	spin_lock_init(&priv->stnid_lock);
 
 	rc = mwl_hif_init(hw);
-	if (rc) {
-		wiphy_err(hw->wiphy, "fail to initialize host interface\n");
-		goto err_hif_init;
-	}
+	if (rc)
+		return rc;
 
 	/* The cooling device sends firmware commands, so it can only be
 	 * registered once the host interface is up.
@@ -942,6 +1003,46 @@ static int mwl_wl_init(struct mwl_priv *priv)
 		goto err_thermal_register;
 	}
 
+	/* The open-source firmware of the 88W8864 (jbsky/88w8864-open on
+	 * GitHub) announces itself by its release number, and from
+	 * MWL_OPEN_FW_MIN on it has everything the driver relies on.
+	 * Marvell's is driven as it always was: it builds the beacons itself,
+	 * and has no mesh.
+	 */
+	priv->open_fw = mwl_open_fw_at_least(priv, MWL_OPEN_FW_MIN);
+	priv->open_fw_null = mwl_open_fw_at_least(priv, MWL_OPEN_FW_NULL);
+	if (!priv->open_fw && mwl_open_fw_at_least(priv, 0)) {
+		wiphy_err(hw->wiphy,
+			  "open-source firmware 7.2.240.%u is too old, 7.2.240.%u or later is needed\n",
+			  priv->hw_data.fw_release_num & ~MWL_OPEN_FW_MASK,
+			  MWL_OPEN_FW_MIN);
+		rc = -ENODEV;
+		goto err_open_fw;
+	}
+	wiphy_info(hw->wiphy, "beacons built by %s, per-frame tx status %s\n",
+		   priv->open_fw || mwl_host_beacon(priv) ?
+		   "mac80211 (open firmware)" : "the firmware",
+		   priv->open_fw || mwl_sc4_txs(priv) ?
+		   "from the firmware" : "not available");
+
+	/* With the open firmware, mac80211 builds the beacons (and so the
+	 * TIM), tracks dozing stations and buffers their frames.  With
+	 * Marvell's, the firmware keeps doing it.
+	 */
+	if (!priv->open_fw) {
+		ieee80211_hw_set(hw, AP_LINK_PS);
+		/* U-APSD needs end-of-service-period tx status we cannot report */
+		hw->wiphy->flags |= WIPHY_FLAG_AP_UAPSD;
+	} else {
+		/* Our software beacons go through the tx path and get a tx
+		 * status, which already shows them on monitor interfaces with
+		 * their sequence number: keep ieee80211_beacon_get() from adding
+		 * a second, unsequenced copy.
+		 */
+		ieee80211_hw_set(hw, BEACON_TX_STATUS);
+	}
+
+
 	if (is_valid_ether_addr(priv->of_mac_addr))
 		ether_addr_copy(priv->hw_data.mac_addr, priv->of_mac_addr);
 	if (!is_valid_ether_addr(priv->hw_data.mac_addr)) {
@@ -950,13 +1051,11 @@ static int mwl_wl_init(struct mwl_priv *priv)
 			   priv->hw_data.mac_addr);
 		eth_random_addr(priv->hw_data.mac_addr);
 	}
-
 	SET_IEEE80211_PERM_ADDR(hw, priv->hw_data.mac_addr);
 
 	if (priv->chip_type == MWL8964) {
 		addr_num = SYSADPT_NUM_OF_AP + SYSADPT_NUM_OF_CLIENT;
-		hw->wiphy->addresses =
-			kcalloc(addr_num, sizeof(*mac_addr), GFP_KERNEL);
+		hw->wiphy->addresses = kzalloc_objs(*mac_addr, addr_num);
 		if (!hw->wiphy->addresses) {
 			rc = -ENOMEM;
 			goto err_addresses;
@@ -1006,11 +1105,15 @@ static int mwl_wl_init(struct mwl_priv *priv)
 
 	hw->wiphy->interface_modes = 0;
 	hw->wiphy->interface_modes |= BIT(NL80211_IFTYPE_AP);
-#if defined(CPTCFG_MAC80211_MESH) || defined(CONFIG_MAC80211_MESH)
-	hw->wiphy->interface_modes |= BIT(NL80211_IFTYPE_MESH_POINT);
-#endif
 	hw->wiphy->interface_modes |= BIT(NL80211_IFTYPE_STATION);
-	hw->wiphy->iface_combinations = &ap_if_comb;
+	if (priv->chip_type == MWL8964 || priv->open_fw) {
+#if defined(CPTCFG_MAC80211_MESH) || defined(CONFIG_MAC80211_MESH)
+		hw->wiphy->interface_modes |= BIT(NL80211_IFTYPE_MESH_POINT);
+#endif
+		hw->wiphy->iface_combinations = &ap_if_comb;
+	} else {
+		hw->wiphy->iface_combinations = &ap_if_comb_no_mesh;
+	}
 	hw->wiphy->n_iface_combinations = 1;
 
 	/* These are bitmaps of chains. antenna_tx already is one and
@@ -1027,7 +1130,7 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	priv->led_blink_rate = LED_BLINK_RATE_MID;
 	mwl_fwcmd_led_ctrl(hw, priv->led_blink_enable, priv->led_blink_rate);
 
-	vendor_cmd_register(hw->wiphy);
+	mwl_apply_freq_limits(priv);
 
 	/* Install the handler before mac80211 can call start(), which
 	 * unmasks the device's interrupts: when the module loads after
@@ -1053,8 +1156,7 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	 * ieee80211_register_hw() creates.
 	 */
 	timer_setup(&priv->period_timer, timer_routine, 0);
-	mod_timer(&priv->period_timer, jiffies +
-		  msecs_to_jiffies(SYSADPT_TIMER_WAKEUP_TIME));
+	mod_timer(&priv->period_timer, jiffies + priv->timer_period);
 
 	priv->jiffies_ampdu = jiffies;
 	return rc;
@@ -1067,11 +1169,10 @@ err_register_irq:
 	hw->wiphy->addresses = NULL;
 	hw->wiphy->n_addresses = 0;
 err_addresses:
+err_open_fw:
 	mwl_thermal_unregister(priv);
 err_thermal_register:
 	mwl_hif_deinit(hw);
-err_hif_init:
-	wiphy_err(hw->wiphy, "init fail\n");
 
 	return rc;
 }
@@ -1108,17 +1209,30 @@ struct ieee80211_hw *mwl_alloc_hw(int bus_type,
 				  const struct mwl_hif_ops *ops,
 				  size_t hif_data_len)
 {
+	struct mwl_ampdu_stream *ampdu;
+	struct mwl_stnid *stnid;
 	struct ieee80211_hw *hw;
 	struct mwl_priv *priv;
+	int stnid_num;
 	int priv_size;
 
-	priv_size = ALIGN(sizeof(*priv), NETDEV_ALIGN) + hif_data_len;
+	ampdu = devm_kzalloc_objs(dev, *ampdu, ops->ampdu_num);
+	if (!ampdu)
+		return NULL;
+
+	if (chip_type == MWL8964)
+		stnid_num = SYSADPT_MAX_STA_SC4;
+	else
+		stnid_num = SYSADPT_MAX_STA;
+	stnid = devm_kzalloc_objs(dev, *stnid, stnid_num);
+	if (!stnid)
+		return NULL;
+
+	priv_size = struct_size(priv, hif_data, hif_data_len);
 
 	hw = ieee80211_alloc_hw(priv_size, &mwl_mac80211_ops);
-	if (!hw) {
-		pr_err("ieee80211 alloc hw failed\n");
+	if (!hw)
 		return NULL;
-	}
 
 	priv = hw->priv;
 	priv->hw = hw;
@@ -1134,30 +1248,13 @@ struct ieee80211_hw *mwl_alloc_hw(int bus_type,
 	priv->tx_amsdu = true;
 	priv->hif.bus = bus_type;
 	priv->hif.ops = ops;
-	priv->hif.priv = (char *)priv + ALIGN(sizeof(*priv), NETDEV_ALIGN);
+	priv->hif.priv = priv->hif_data;
 	priv->debug_ampdu = false;
 	priv->rx_decrypt = false;
-	priv->ampdu_num = mwl_hif_get_ampdu_num(hw);
-	priv->ampdu =
-		kzalloc(priv->ampdu_num * sizeof(*priv->ampdu), GFP_KERNEL);
-	if (!priv->ampdu) {
-		ieee80211_free_hw(hw);
-		pr_err("alloc ampdu stream failed\n");
-		return NULL;
-	}
-
-	if (chip_type == MWL8964)
-		priv->stnid_num = SYSADPT_MAX_STA_SC4;
-	else
-		priv->stnid_num = SYSADPT_MAX_STA;
-	priv->stnid =
-		kzalloc(priv->stnid_num * sizeof(struct mwl_stnid), GFP_KERNEL);
-	if (!priv->stnid) {
-		kfree(priv->ampdu);
-		ieee80211_free_hw(hw);
-		pr_err("alloc stnid failed\n");
-		return NULL;
-	}
+	priv->ampdu_num = ops->ampdu_num;
+	priv->ampdu = ampdu;
+	priv->stnid = stnid;
+	priv->stnid_num = stnid_num;
 	priv->available_stnid = 0;
 
 	SET_IEEE80211_DEV(hw, dev);
@@ -1165,23 +1262,17 @@ struct ieee80211_hw *mwl_alloc_hw(int bus_type,
 	return hw;
 }
 
-void mwl_free_hw(struct ieee80211_hw *hw)
+void mwl_free_hw(struct mwl_priv *priv)
 {
-	struct mwl_priv *priv = hw->priv;
+	fwnode_handle_put(priv->pwr_node);
 
-	of_node_put(priv->pwr_node);
-	of_node_put(priv->dt_node);
-
-	kfree(priv->stnid);
-	kfree(priv->ampdu);
-	ieee80211_free_hw(hw);
+	ieee80211_free_hw(priv->hw);
 }
 
-int mwl_init_hw(struct ieee80211_hw *hw, const char *fw_name)
+int mwl_init_hw(struct mwl_priv *priv, const char *fw_name)
 {
-	struct mwl_priv *priv = hw->priv;
-	int rc;
 	int tx_num = 4, rx_num = 4;
+	int rc;
 
 	/* Read mac-address / local-mac-address / nvmem cell before firmware
 	 * download so an unready nvmem provider defers probe early.
@@ -1192,33 +1283,27 @@ int mwl_init_hw(struct ieee80211_hw *hw, const char *fw_name)
 		if (rc == -EPROBE_DEFER)
 			return rc;
 		if (rc && rc != -ENOENT && rc != -ENODEV && rc != -EOPNOTSUPP)
-			wiphy_warn(hw->wiphy,
+			wiphy_warn(priv->hw->wiphy,
 				   "failed to read MAC address from DT: %d\n",
 				   rc);
 	}
 
 	rc = mwl_prepare_cmd_buf(priv);
-	if (rc) {
-		wiphy_err(hw->wiphy, "fail to prepare command buffer\n");
-		return -ENOMEM;
-	}
+	if (rc)
+		return rc;
 
 	rc = mwl_init_firmware(priv, fw_name);
-	if (rc) {
-		wiphy_err(hw->wiphy, "fail to initialize firmware\n");
-		return -EIO;
-	}
+	if (rc)
+		return rc;
 
 	/* firmware is loaded to H/W, it can be released now */
 	release_firmware(priv->fw_ucode);
 
-	mwl_process_of_dts(priv);
+	mwl_process_fw_props(priv);
 
 	rc = mwl_wl_init(priv);
-	if (rc) {
-		wiphy_err(hw->wiphy, "fail to initialize wireless lan\n");
-		return -EIO;
-	}
+	if (rc)
+		return rc;
 
 	wiphy_info(priv->hw->wiphy, "2G %s, 5G %s\n",
 		   priv->disable_2g ? "disabled" : "enabled",
@@ -1235,14 +1320,13 @@ int mwl_init_hw(struct ieee80211_hw *hw, const char *fw_name)
 	wiphy_info(priv->hw->wiphy, "%d TX antennas, %d RX antennas\n",
 		   tx_num, rx_num);
 
-	mwl_debugfs_init(hw);
+	mwl_debugfs_init(priv);
 
 	return 0;
 }
 
-void mwl_deinit_hw(struct ieee80211_hw *hw)
+void mwl_deinit_hw(struct mwl_priv *priv)
 {
-	mwl_debugfs_remove(hw);
-
-	mwl_wl_deinit(hw->priv);
+	mwl_debugfs_remove(priv);
+	mwl_wl_deinit(priv);
 }

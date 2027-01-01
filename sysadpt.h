@@ -44,7 +44,7 @@
 
 #define SYSADPT_NUM_OF_AP              16
 
-#define SYSADPT_NUM_OF_MESH            1
+#define SYSADPT_NUM_OF_MESH            4
 
 #define SYSADPT_TOTAL_TX_QUEUES        (SYSADPT_TX_WMM_QUEUES + \
 					SYSADPT_NUM_OF_AP)
@@ -78,5 +78,7 @@
 #define SYSADPT_TIMER_WAKEUP_TIME      10 /* ms */
 
 #define SYSADPT_TIMER_AMPDU_KEEPALIVE  (600 * HZ) /* 600 s */
+
+#define SYSADPT_TIMER_AMPDU_IDLE       (5 * HZ) /* before another may take its place */
 
 #endif /* _SYSADPT_H_ */

@@ -37,6 +37,8 @@ struct mwl_survey_info {
 	s8 noise;
 };
 
+struct seq_file;
+
 struct mwl_hif_ops {
 	const char *driver_name;
 	const char *driver_version;
@@ -45,9 +47,9 @@ struct mwl_hif_ops {
 	void (*reset)(struct ieee80211_hw *hw);
 	int (*init)(struct ieee80211_hw *hw);
 	void (*deinit)(struct ieee80211_hw *hw);
-	int (*get_info)(struct ieee80211_hw *hw, char *buf, size_t size);
-	int (*get_tx_status)(struct ieee80211_hw *hw, char *buf, size_t size);
-	int (*get_rx_status)(struct ieee80211_hw *hw, char *buf, size_t size);
+	void (*get_info)(struct ieee80211_hw *hw, struct seq_file *s);
+	void (*get_tx_status)(struct ieee80211_hw *hw, struct seq_file *s);
+	void (*get_rx_status)(struct ieee80211_hw *hw, struct seq_file *s);
 	void (*enable_data_tasks)(struct ieee80211_hw *hw);
 	void (*disable_data_tasks)(struct ieee80211_hw *hw);
 	int (*exec_cmd)(struct ieee80211_hw *hw, unsigned short cmd);
@@ -69,10 +71,10 @@ struct mwl_hif_ops {
 	void (*tx_del_sta_amsdu_pkts)(struct ieee80211_hw *hw,
 				      struct ieee80211_sta *sta);
 	void (*tx_return_pkts)(struct ieee80211_hw *hw);
-	struct device_node *(*get_device_node)(struct ieee80211_hw *hw);
+	void (*wake_tx_queue)(struct ieee80211_hw *hw,
+			      struct ieee80211_txq *txq);
 	void (*get_survey)(struct ieee80211_hw *hw,
 			   struct mwl_survey_info *survey_info);
-	int (*reg_access)(struct ieee80211_hw *hw, bool write);
 	void (*set_sta_id)(struct ieee80211_hw *hw,
 			   struct ieee80211_sta *sta,
 			   bool sta_mode, bool set);
