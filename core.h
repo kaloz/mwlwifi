@@ -284,6 +284,9 @@ struct mwl_priv {
 	u32 pre_jiffies;
 	bool heartbeating;
 	struct work_struct heartbeat_handle;
+	/* DELBA of receive sessions, sent once the wiphy lock is free */
+	struct wiphy_work delba_work;
+	struct sk_buff_head delba_queue;
 
 	int irq;
 	struct mwl_hw_data hw_data;  /* Adapter HW specific info     */
@@ -637,6 +640,8 @@ void mwl_update_stream_caps(struct mwl_priv *priv);
 int mwl_init_hw(struct mwl_priv *priv, const char *fw_name);
 
 void mwl_deinit_hw(struct mwl_priv *priv);
+
+void mwl_delba_work(struct wiphy *wiphy, struct wiphy_work *work);
 
 /* Defined in mac80211.c. */
 extern const struct ieee80211_ops mwl_mac80211_ops;

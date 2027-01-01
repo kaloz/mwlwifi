@@ -237,6 +237,55 @@ static bool mwl_bcq_hold(struct sk_buff *skb)
 	return true;
 }
 
+/* Whether a frame ends a block ack session of which we are the recipient. */
+static bool mwl_is_rx_delba(struct sk_buff *skb)
+{
+	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
+	unsigned int body = sizeof(struct ieee80211_hdr_3addr);
+
+	/* A protected one is already encrypted with the key that goes away: it
+	 * cannot wait.
+	 */
+	if (!ieee80211_is_action(hdr->frame_control) ||
+	    ieee80211_has_protected(hdr->frame_control))
+		return false;
+
+	/* category, action, then the parameters, little endian */
+	return skb->len >= body + 4 &&
+	       skb->data[body] == WLAN_CATEGORY_BACK &&
+	       skb->data[body + 1] == WLAN_ACTION_DELBA &&
+	       !(get_unaligned_le16(&skb->data[body + 2]) &
+		 IEEE80211_DELBA_PARAM_INITIATOR_MASK);
+}
+
+/* When mac80211 replaces the key of a station, it first ends its sessions. The
+ * station asks for its own again at once, but the answer has to wait until the
+ * key is replaced, about 100 ms later: a QCA9984 then no longer waits for it,
+ * and never asks again. So tell it only when mac80211 can answer: this runs
+ * with the wiphy lock, which is held meanwhile.
+ */
+void mwl_delba_work(struct wiphy *wiphy, struct wiphy_work *work)
+{
+	struct mwl_priv *priv = container_of(work, struct mwl_priv, delba_work);
+	struct ieee80211_tx_control control = {};
+	struct ieee80211_hdr *hdr;
+	struct sk_buff *skb;
+
+	while ((skb = skb_dequeue(&priv->delba_queue))) {
+		hdr = (struct ieee80211_hdr *)skb->data;
+		local_bh_disable();
+		rcu_read_lock();
+		control.sta = ieee80211_find_sta_by_ifaddr(priv->hw, hdr->addr1,
+							   hdr->addr2);
+		if (control.sta && priv->radio_on)
+			mwl_hif_tx_xmit(priv->hw, &control, skb);
+		else
+			ieee80211_free_txskb(priv->hw, skb);
+		rcu_read_unlock();
+		local_bh_enable();
+	}
+}
+
 static void mwl_mac80211_tx(struct ieee80211_hw *hw,
 			    struct ieee80211_tx_control *control,
 			    struct sk_buff *skb)
@@ -252,6 +301,12 @@ static void mwl_mac80211_tx(struct ieee80211_hw *hw,
 
 	if (mwl_bcq_hold(skb))
 		return;
+
+	if (control->sta && mwl_is_rx_delba(skb)) {
+		skb_queue_tail(&priv->delba_queue, skb);
+		wiphy_work_queue(hw->wiphy, &priv->delba_work);
+		return;
+	}
 
 	mwl_hif_tx_xmit(hw, control, skb);
 }
@@ -322,6 +377,9 @@ static void mwl_mac80211_stop(struct ieee80211_hw *hw, bool suspend)
 	mwl_fwcmd_radio_disable(hw);
 
 	ieee80211_stop_queues(hw);
+
+	wiphy_work_cancel(hw->wiphy, &priv->delba_work);
+	ieee80211_purge_tx_queue(hw, &priv->delba_queue);
 
 	/* Disable the TX work and RX NAPI, then the interrupts: the end of
 	 * a NAPI poll enables them.

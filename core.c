@@ -977,6 +977,8 @@ static int mwl_wl_init(struct mwl_priv *priv)
 
 	/* Handle watchdog ba events */
 	INIT_WORK(&priv->heartbeat_handle, mwl_heartbeat_handle);
+	skb_queue_head_init(&priv->delba_queue);
+	wiphy_work_init(&priv->delba_work, mwl_delba_work);
 	INIT_WORK(&priv->watchdog_ba_handle, mwl_watchdog_ba_events);
 	INIT_WORK(&priv->account_handle, mwl_account_handle);
 	INIT_WORK(&priv->wds_check_handle, mwl_wds_check_handle);
