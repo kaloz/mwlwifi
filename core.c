@@ -828,17 +828,11 @@ static irqreturn_t mwl_isr(int irq, void *dev_id)
 	return mwl_hif_irq_handler(hw);
 }
 
-#ifdef timer_setup
 static void timer_routine(struct timer_list *t)
 {
 	struct mwl_priv *priv = timer_container_of(priv, t, period_timer);
 	struct ieee80211_hw *hw = priv->hw;
-#else
-static void timer_routine(unsigned long data)
-{
-	struct ieee80211_hw *hw = (struct ieee80211_hw *)data;
-	struct mwl_priv *priv = hw->priv;
-#endif
+
 	if (priv->heartbeat) {
 		if ((jiffies - priv->pre_jiffies) >=
 		    msecs_to_jiffies(priv->heartbeat * 1000)) {
@@ -895,8 +889,11 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	hw->vif_data_size = sizeof(struct mwl_vif);
 	hw->sta_data_size = sizeof(struct mwl_sta);
 
-	priv->ap_macids_supported = 0x0000ffff;
-	priv->sta_macids_supported = 0x00010000;
+	/* Firmware MAC IDs 0..15 are for AP interfaces, the next for STA */
+	priv->ap_macids_supported = GENMASK(SYSADPT_NUM_OF_AP - 1, 0);
+	priv->sta_macids_supported =
+		GENMASK(SYSADPT_NUM_OF_AP + SYSADPT_NUM_OF_CLIENT - 1,
+			SYSADPT_NUM_OF_AP);
 	priv->macids_used = 0;
 	INIT_LIST_HEAD(&priv->vif_list);
 	INIT_LIST_HEAD(&priv->sta_list);
@@ -1055,11 +1052,7 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	/* timer_routine() queues work on mac80211's workqueue, which
 	 * ieee80211_register_hw() creates.
 	 */
-#ifdef timer_setup
 	timer_setup(&priv->period_timer, timer_routine, 0);
-#else
-	setup_timer(&priv->period_timer, timer_routine, (unsigned long)hw);
-#endif
 	mod_timer(&priv->period_timer, jiffies +
 		  msecs_to_jiffies(SYSADPT_TIMER_WAKEUP_TIME));
 
@@ -1242,18 +1235,14 @@ int mwl_init_hw(struct ieee80211_hw *hw, const char *fw_name)
 	wiphy_info(priv->hw->wiphy, "%d TX antennas, %d RX antennas\n",
 		   tx_num, rx_num);
 
-#ifdef CONFIG_DEBUG_FS
 	mwl_debugfs_init(hw);
-#endif
 
 	return 0;
 }
 
 void mwl_deinit_hw(struct ieee80211_hw *hw)
 {
-#ifdef CONFIG_DEBUG_FS
 	mwl_debugfs_remove(hw);
-#endif
 
 	mwl_wl_deinit(hw->priv);
 }
