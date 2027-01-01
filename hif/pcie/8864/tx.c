@@ -312,8 +312,8 @@ static inline void pcie_tx_skb(struct mwl_priv *priv, int desc_num,
 	if (dma_mapping_error(&(pcie_priv->pdev)->dev, dma)) {
 		pcie_tx_remove_dma_header(tx_skb, tx_desc->qos_ctrl);
 		ieee80211_free_txskb(priv->hw, tx_skb);
-		wiphy_err(priv->hw->wiphy,
-			  "failed to map pci memory!\n");
+		wiphy_err_ratelimited(priv->hw->wiphy,
+				      "failed to map pci memory!\n");
 		return;
 	}
 	tx_desc->pkt_ptr = cpu_to_le32(dma);
@@ -778,7 +778,8 @@ void pcie_8864_tx_xmit(struct ieee80211_hw *hw,
 
 	if (sta && sta->deflink.ht_cap.ht_supported &&
 	  !(xmitcontrol & EAGLE_TXD_XMITCTRL_USE_MC_RATE) &&
-	    ieee80211_is_data_qos(wh->frame_control)) {
+	    ieee80211_is_data_qos(wh->frame_control) &&
+	    !ieee80211_is_qos_nullfunc(wh->frame_control)) {
 		tid = qos & 0xf;
 		pcie_tx_count_packet(sta, tid);
 
@@ -818,8 +819,8 @@ void pcie_8864_tx_xmit(struct ieee80211_hw *hw,
 				 * mac80211 queues our packets for us in this
 				 * case, so this is really just a safety check.
 				 */
-				wiphy_warn(hw->wiphy,
-					   "can't send packet during ADDBA\n");
+				wiphy_warn_ratelimited(hw->wiphy,
+						       "can't send packet during ADDBA\n");
 				spin_unlock_bh(&priv->stream_lock);
 				ieee80211_free_txskb(hw, skb);
 				return;

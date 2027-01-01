@@ -74,7 +74,9 @@ static int pcie_rx_ring_init_ndp(struct mwl_priv *priv)
 		desc->rx_buf_size = MAX_AGGR_SIZE;
 
 		for (i = 0; i < MAX_NUM_RX_DESC; i++) {
-			psk_buff = __alloc_skb(desc->rx_buf_size + NET_SKB_PAD,
+			psk_buff = __alloc_skb(NET_SKB_PAD +
+					       MIN_BYTES_RX_HEADROOM +
+					       desc->rx_buf_size,
 					       GFP_ATOMIC, SKB_ALLOC_RX,
 					       NUMA_NO_NODE);
 			if (!psk_buff) {
@@ -343,21 +345,58 @@ drop_packet:
 	dev_kfree_skb_any(skb);
 }
 
+/* Cut a truncated A-MSDU after its last complete subframe. */
+static bool pcie_rx_trim_amsdu(struct sk_buff *skb)
+{
+	struct ieee80211_hdr *wh = (struct ieee80211_hdr *)skb->data;
+	unsigned int start, pos, len, end = 0;
+
+	start = ieee80211_hdrlen(wh->frame_control);
+	if (ieee80211_has_protected(wh->frame_control))
+		start += IEEE80211_CCMP_HDR_LEN;
+
+	for (pos = start; pos + ETH_HLEN <= skb->len;
+	     pos = start + ALIGN(end - start, 4)) {
+		len = ETH_HLEN +
+		      get_unaligned_be16(skb->data + pos + 2 * ETH_ALEN);
+		if (len > skb->len - pos)
+			break;
+		end = pos + len;
+	}
+
+	if (!end)
+		return false;
+
+	skb_trim(skb, end);
+
+	return true;
+}
+
 static inline void pcie_rx_process_slow_data(struct mwl_priv *priv,
 					     struct sk_buff *skb,
-					     bool bad_mic, u8 signal)
+					     bool bad_mic, u8 signal, __le16 qos,
+					     bool truncated)
 {
 	struct ieee80211_rx_status *status;
 	struct ieee80211_hdr *wh;
 	struct mwl_vif *mwl_vif = NULL;
 	struct sk_buff* monitor_skb;
 
-	if (unlikely(!pcie_rx_remove_dma_header(skb, 0))) {
+	if (unlikely(!pcie_rx_remove_dma_header(skb, qos))) {
 		dev_kfree_skb_any(skb);
 		return;
 	}
 	status = IEEE80211_SKB_RXCB(skb);
 	memset(status, 0, sizeof(*status));
+	wh = (struct ieee80211_hdr *)skb->data;
+	if (truncated && ieee80211_is_data_qos(wh->frame_control) &&
+	    (qos & cpu_to_le16(IEEE80211_QOS_CTL_A_MSDU_PRESENT))) {
+		if (!pcie_rx_trim_amsdu(skb)) {
+			dev_kfree_skb_any(skb);
+			return;
+		}
+		status->flag |= RX_FLAG_MIC_STRIPPED;
+	}
 	status->signal = -signal;
 	status->band = priv->hw->conf.chandef.chan->band;
 	status->freq = ieee80211_channel_to_frequency(
@@ -366,8 +405,6 @@ static inline void pcie_rx_process_slow_data(struct mwl_priv *priv,
 	if (bad_mic)
 		status->flag |= RX_FLAG_MMIC_ERROR;
 	else {
-		wh = (struct ieee80211_hdr *)skb->data;
-
 		if (ieee80211_has_protected(wh->frame_control)) {
 			bool hw_crypto;
 
@@ -429,8 +466,9 @@ static inline int pcie_rx_refill_ndp(struct mwl_priv *priv, u32 buf_idx)
 	struct sk_buff *psk_buff;
 	dma_addr_t dma;
 
-	psk_buff = __alloc_skb(desc->rx_buf_size + NET_SKB_PAD, GFP_ATOMIC,
-			       SKB_ALLOC_RX, NUMA_NO_NODE);
+	psk_buff = __alloc_skb(NET_SKB_PAD + MIN_BYTES_RX_HEADROOM +
+			       desc->rx_buf_size, GFP_ATOMIC, SKB_ALLOC_RX,
+			       NUMA_NO_NODE);
 	if (!psk_buff)
 		return -ENOMEM;
 	skb_reserve(psk_buff, NET_SKB_PAD + MIN_BYTES_RX_HEADROOM);
@@ -440,8 +478,8 @@ static inline int pcie_rx_refill_ndp(struct mwl_priv *priv, u32 buf_idx)
 			     desc->rx_buf_size,
 			     DMA_FROM_DEVICE);
 	if (dma_mapping_error(&(pcie_priv->pdev)->dev, dma)) {
-		wiphy_err(priv->hw->wiphy,
-			  "refill: failed to map pci memory!\n");
+		wiphy_err_ratelimited(priv->hw->wiphy,
+				      "refill: failed to map pci memory!\n");
 		dev_kfree_skb_any(psk_buff);
 		return -ENOMEM;
 	}
@@ -507,23 +545,39 @@ void pcie_rx_recv_ndp(unsigned long data)
 	struct rx_info *rx_info;
 	struct pcie_dma_data *dma_data;
 	u8 signal;
+	u32 recheck;
+	bool pending = false;
 
 	if (pcie_priv->data_tasks_killed)
 		return;
 
-	rx_done_head = readl(pcie_priv->iobase1 + MACREG_REG_RXDONEHEAD);
-	rx_done_tail = readl(pcie_priv->iobase1 + MACREG_REG_RXDONETAIL);
-	rx_desc_head = readl(pcie_priv->iobase1 + MACREG_REG_RXDESCHEAD);
+	/* Mask the ring indices like the TX path does: they come from
+	 * device registers and index host arrays.
+	 */
+	rx_done_head = readl(pcie_priv->iobase1 + MACREG_REG_RXDONEHEAD) &
+		       (MAX_RX_RING_DONE_SIZE - 1);
+	rx_done_tail = readl(pcie_priv->iobase1 + MACREG_REG_RXDONETAIL) &
+		       (MAX_RX_RING_DONE_SIZE - 1);
+	rx_desc_head = readl(pcie_priv->iobase1 + MACREG_REG_RXDESCHEAD) &
+		       (MAX_RX_RING_SEND_SIZE - 1);
 	rx_cnt = 0;
 
 	while ((rx_done_tail != rx_done_head) &&
 	       (rx_cnt < pcie_priv->recv_limit)) {
-recheck:
 		prx_ring_done = &desc->prx_ring_done[rx_done_tail];
-		if (le32_to_cpu(prx_ring_done->user) == 0xdeadbeef) {
+		/* The firmware may not have written the entry yet. Wait a
+		 * little, but don't spin in the tasklet: leave the entry
+		 * for its next run.
+		 */
+		for (recheck = 0;
+		     le32_to_cpu(READ_ONCE(prx_ring_done->user)) == 0xdeadbeef;
+		     recheck++) {
+			if (recheck == 100) {
+				pending = true;
+				goto done;
+			}
 			pcie_priv->recheck_rxringdone++;
 			udelay(1);
-			goto recheck;
 		}
 		/* Read the rest of the entry only after its index. */
 		dma_rmb();
@@ -532,10 +586,12 @@ recheck:
 		rx_done_tail++;
 		prx_desc = &desc->prx_ring[buf_idx];
 		if (!prx_desc->data)
-			wiphy_err(hw->wiphy, "RX desc data is NULL\n");
+			wiphy_err_ratelimited(hw->wiphy,
+					      "RX desc data is NULL\n");
 		psk_buff = desc->rx_vbuflist[buf_idx];
 		if (!psk_buff) {
-			wiphy_err(hw->wiphy, "RX socket buffer is NULL\n");
+			wiphy_err_ratelimited(hw->wiphy,
+					      "RX socket buffer is NULL\n");
 			pcie_rx_refill_ndp(priv, buf_idx);
 			goto next;
 		}
@@ -587,9 +643,9 @@ recheck:
 				pcie_rx_process_fast_data(priv, psk_buff,
 							  stnid);
 			} else {
-				wiphy_err(hw->wiphy,
-					  "fast: space %d(%d) is not enough\n",
-					  skb_tailroom(psk_buff), pktlen);
+				wiphy_err_ratelimited(hw->wiphy,
+						      "fast: space %d(%d) is not enough\n",
+						      skb_tailroom(psk_buff), pktlen);
 				dev_kfree_skb_any(psk_buff);
 			}
 			break;
@@ -618,6 +674,9 @@ recheck:
 				memset((void *)&dma_data->data, 0, 4);
 				pktlen += 4;
 			}
+			/* The length is that of the whole packet. */
+			if (ctrl & RXRING_CTRL_TRUNC)
+				pktlen = min(pktlen, RX_TRUNC_LEN);
 			if (skb_tailroom(psk_buff) >= pktlen) {
 				skb_put(psk_buff, pktlen);
 				skb_pull(psk_buff, sizeof(*rx_info));
@@ -625,17 +684,20 @@ recheck:
 					RXINFO_RSSI_X_SHIFT) &
 					RXINFO_RSSI_X_MASK);
 				pcie_rx_process_slow_data(priv, psk_buff,
-							  bad_mic, signal);
+							  bad_mic, signal,
+							  rx_info->qos_ctrl,
+							  ctrl & RXRING_CTRL_TRUNC);
 			} else {
-				wiphy_err(hw->wiphy,
-					  "slow: space %d(%d) is not enough\n",
-					  skb_tailroom(psk_buff), pktlen);
+				wiphy_err_ratelimited(hw->wiphy,
+						      "slow: space %d(%d) is not enough\n",
+						      skb_tailroom(psk_buff), pktlen);
 				dev_kfree_skb_any(psk_buff);
 			}
 			break;
 		default:
-			wiphy_err(hw->wiphy, "unknown control case: %d\n",
-				  ctrl_case);
+			wiphy_err_ratelimited(hw->wiphy,
+					      "unknown control case: %d\n",
+					      ctrl_case);
 			dev_kfree_skb_any(psk_buff);
 			break;
 		}
@@ -644,15 +706,25 @@ next:
 			rx_done_tail = 0;
 
 		rx_done_head =
-			readl(pcie_priv->iobase1 + MACREG_REG_RXDONEHEAD);
+			readl(pcie_priv->iobase1 + MACREG_REG_RXDONEHEAD) &
+			(MAX_RX_RING_DONE_SIZE - 1);
 		rx_cnt++;
 	}
 
+done:
 	rx_desc_head += rx_cnt;
 	if (rx_desc_head >= MAX_RX_RING_SEND_SIZE)
 		rx_desc_head = rx_desc_head - MAX_RX_RING_SEND_SIZE;
 	writel(rx_done_tail, pcie_priv->iobase1 + MACREG_REG_RXDONETAIL);
 	writel(rx_desc_head, pcie_priv->iobase1 + MACREG_REG_RXDESCHEAD);
+
+	/* Keep the interrupt masked and come back for an entry that the
+	 * firmware hasn't finished.
+	 */
+	if (pending) {
+		tasklet_schedule(&pcie_priv->rx_task);
+		return;
+	}
 
 	/* Clear the flag first: the interrupt handler ignores an RX interrupt
 	 * while it is set.

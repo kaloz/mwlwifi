@@ -271,7 +271,12 @@ struct pcie_dma_data {
 #define MAX_RX_RING_SEND_SIZE  MAX_NUM_RX_DESC
 #define MAX_RX_RING_DONE_SIZE  MAX_NUM_RX_DESC
 #define DEFAULT_ACNT_RING_SIZE 0x10000
-#define MAX_AGGR_SIZE          1900
+/* The RX descriptors don't tell the firmware the buffer size, so this has
+ * to cover the largest frame it writes: the most that fits in a page along
+ * with the headroom and skb_shared_info.
+ */
+#define MAX_AGGR_SIZE          SKB_MAX_ORDER(NET_SKB_PAD + \
+					     MIN_BYTES_RX_HEADROOM, 0)
 #define TX_QUEUE_LIMIT         MAX_NUM_TX_DESC
 #define TX_WAKE_Q_THRESHOLD    (MAX_NUM_TX_DESC - 256)
 
@@ -370,6 +375,9 @@ struct tx_ring_done {
 #define RXRING_CTRL_KEY_MASK    0xF   /* Key Type used (KEY_TYPE_*)           */
 #define RXRING_CTRL_TRUNC       (1UL<<31) /* Packet Truncated                 */
 
+/* What the firmware writes of a truncated packet, struct rx_info included */
+#define RX_TRUNC_LEN            2700
+
 /* Rx Buffer Formats
  *    Each Case listed above will indicate the format used, and each format will
  *    carry their length in the packet buffer. Should the packet be too big for
@@ -459,7 +467,8 @@ struct rx_info { /* HW Rx buffer */
 	__le32 nf_c_d;
 	__le32 reserved3[6];
 	__le32 param;
-	__le32 reserved4[2];
+	__le16 qos_ctrl; /* QoS Control field, not in the header below */
+	__le16 reserved4[3];
 	__le32 hdr[]; /* Len from HW includes rx_info w/ hdr */
 } __packed;
 
@@ -532,6 +541,8 @@ struct pcie_priv {
 	struct tasklet_struct tx_task;
 	struct tasklet_struct tx_done_task;
 	bool data_tasks_killed; /* tasklets only run to be killed */
+	struct timer_list tx_orphan_timer;
+	u32 tx_orphan_tail; /* tx_done_tail when it was last looked at */
 	/* NAPI */
 	struct net_device *napi_dev;
 	struct napi_struct napi;

@@ -2279,6 +2279,7 @@ int mwl_fwcmd_set_new_stn_add_sc4(struct ieee80211_hw *hw,
 		pcmd->peer_info.vht_rx_channel_width = sta->deflink.bandwidth;
 	}
 
+	pcmd->peer_info.assoc_rssi = SC4_RATE_START_HALF;
 	pcmd->is_qos_sta = sta->wme;
 	pcmd->qos_info = ((sta->uapsd_queues << 4) | (sta->max_sp << 1));
 	pcmd->wds = cpu_to_le32(wds);

@@ -757,6 +757,8 @@ static void pcie_deinit_ndp(struct ieee80211_hw *hw)
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
 
+	timer_shutdown_sync(&pcie_priv->tx_orphan_timer);
+
 	/* Stop the firmware before freeing the buffers it may still use. */
 	pcie_reset(hw);
 
