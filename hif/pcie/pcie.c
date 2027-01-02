@@ -184,7 +184,8 @@ static int pcie_init_8864(struct ieee80211_hw *hw)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
-	const struct hostcmd_get_hw_spec *get_hw_spec;
+	struct hostcmd_get_hw_spec hw_spec;
+	const struct hostcmd_get_hw_spec *get_hw_spec = &hw_spec;
 	struct hostcmd_set_hw_spec set_hw_spec;
 	int rc, i;
 
@@ -217,8 +218,7 @@ static int pcie_init_8864(struct ieee80211_hw *hw)
 	}
 
 	/* get and prepare HW specifications */
-	get_hw_spec = mwl_fwcmd_get_hw_specs(hw);
-	if (!get_hw_spec) {
+	if (mwl_fwcmd_get_hw_specs(hw, &hw_spec)) {
 		wiphy_err(hw->wiphy, "%s: fail to get HW specifications\n", PCIE_DRV_NAME);
 		rc = -EIO;
 		goto err_get_hw_specs;
@@ -662,7 +662,8 @@ static int pcie_init_ndp(struct ieee80211_hw *hw)
 {
 	struct mwl_priv *priv = hw->priv;
 	struct pcie_priv *pcie_priv = priv->hif.priv;
-	const struct hostcmd_get_hw_spec *get_hw_spec;
+	struct hostcmd_get_hw_spec hw_spec;
+	const struct hostcmd_get_hw_spec *get_hw_spec = &hw_spec;
 	struct hostcmd_set_hw_spec set_hw_spec;
 	int rc;
 
@@ -695,8 +696,7 @@ static int pcie_init_ndp(struct ieee80211_hw *hw)
 	}
 
 	/* get and prepare HW specifications */
-	get_hw_spec = mwl_fwcmd_get_hw_specs(hw);
-	if (!get_hw_spec) {
+	if (mwl_fwcmd_get_hw_specs(hw, &hw_spec)) {
 		wiphy_err(hw->wiphy, "%s: fail to get HW specifications\n",
 			  PCIE_DRV_NAME);
 		rc = -EIO;
@@ -1328,7 +1328,7 @@ static size_t pcie_acnt_min_len(u16 code)
 	case ACNT_CODE_BF_MIMO_CTRL:
 		return sizeof(struct acnt_bf_mimo_ctrl_s);
 	default:
-		return offsetof(struct acnt_s, tsf);
+		return sizeof(struct acnt_s);
 	}
 }
 
@@ -1397,7 +1397,7 @@ static void pcie_process_account(struct ieee80211_hw *hw)
 
 	pstart = acnt_recds;
 	pend = pstart + read_size;
-	while (pend - pstart >= offsetof(struct acnt_s, tsf)) {
+	while (pend - pstart >= sizeof(struct acnt_s)) {
 		acnt = (struct acnt_s *)pstart;
 		code = le16_to_cpu(acnt->code);
 		rec_len = acnt->len * 4;

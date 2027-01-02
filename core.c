@@ -597,6 +597,27 @@ static bool mwl_band_has_available_channels(const struct ieee80211_supported_ban
 	return false;
 }
 
+/* Rebuild the HT and VHT capabilities of the bands for the current
+ * antenna_tx and antenna_rx.
+ */
+void mwl_update_stream_caps(struct mwl_priv *priv)
+{
+	struct ieee80211_supported_band *bands[] = {
+		priv->disable_2g ? NULL : &priv->band_24,
+		priv->disable_5g ? NULL : &priv->band_50,
+	};
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(bands); i++) {
+		if (!bands[i])
+			continue;
+		memset(&bands[i]->ht_cap, 0, sizeof(bands[i]->ht_cap));
+		memset(&bands[i]->vht_cap, 0, sizeof(bands[i]->vht_cap));
+		mwl_set_ht_caps(priv, bands[i]);
+		mwl_set_vht_caps(priv, bands[i]);
+	}
+}
+
 static void mwl_set_caps(struct mwl_priv *priv)
 {
 	struct ieee80211_hw *hw;
@@ -619,9 +640,6 @@ static void mwl_set_caps(struct mwl_priv *priv)
 		priv->band_24.bitrates = priv->rates_24;
 		priv->band_24.n_bitrates = ARRAY_SIZE(mwl_rates_24);
 
-		mwl_set_ht_caps(priv, &priv->band_24);
-		mwl_set_vht_caps(priv, &priv->band_24);
-
 		hw->wiphy->bands[NL80211_BAND_2GHZ] = &priv->band_24;
 	}
 
@@ -641,9 +659,6 @@ static void mwl_set_caps(struct mwl_priv *priv)
 		priv->band_50.bitrates = priv->rates_50;
 		priv->band_50.n_bitrates = ARRAY_SIZE(mwl_rates_50);
 
-		mwl_set_ht_caps(priv, &priv->band_50);
-		mwl_set_vht_caps(priv, &priv->band_50);
-
 		hw->wiphy->bands[NL80211_BAND_5GHZ] = &priv->band_50;
 	}
 
@@ -658,6 +673,8 @@ static void mwl_set_caps(struct mwl_priv *priv)
 		hw->wiphy->bands[NL80211_BAND_5GHZ] = NULL;
 		priv->disable_5g = true;
 	}
+
+	mwl_update_stream_caps(priv);
 }
 
 static void mwl_heartbeat_handle(struct work_struct *work)
@@ -873,12 +890,30 @@ static int mwl_wl_init(struct mwl_priv *priv)
 	ieee80211_hw_set(hw, AP_LINK_PS);
 
 	ieee80211_hw_set(hw, SUPPORTS_PER_STA_GTK);
+	/* The fast path builds the same headers; TKIP keys, which need
+	 * the MIC from mac80211, keep using the slow path.
+	 */
+	ieee80211_hw_set(hw, SUPPORT_FAST_XMIT);
+	/* TX only writes the 802.11 header mac80211 built and the headroom
+	 * before it, and maps frames to the device read-only; the A-MSDUs
+	 * of the 88W8864 are built in a new skb.
+	 */
+	ieee80211_hw_set(hw, SUPPORTS_CLONED_SKBS);
 	ieee80211_hw_set(hw, MFP_CAPABLE);
+	/* A station associating to an 802.11h AP sends Power Capability
+	 * and Supported Channels; the firmware already does 802.11h for
+	 * the AP's beacons.
+	 */
+	ieee80211_hw_set(hw, SPECTRUM_MGMT);
 
 	hw->wiphy->flags |= WIPHY_FLAG_IBSS_RSN;
 	hw->wiphy->flags |= WIPHY_FLAG_HAS_CHANNEL_SWITCH;
 	hw->wiphy->flags |= WIPHY_FLAG_SUPPORTS_TDLS;
 	hw->wiphy->flags |= WIPHY_FLAG_AP_UAPSD;
+
+	/* mac80211 monitors the signal itself, as beacons aren't filtered. */
+	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_CQM_RSSI_LIST);
+
 	if (priv->chip_type == MWL8964) {
 		hw->wiphy->cipher_suites = cipher_suites_8964;
 		hw->wiphy->n_cipher_suites = ARRAY_SIZE(cipher_suites_8964);
