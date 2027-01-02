@@ -501,7 +501,7 @@ int pcie_rx_poll_ndp(struct napi_struct *napi, int budget)
 	u32 ctrl, ctrl_case;
 	bool bad_mic;
 	u16 stnid;
-	u16 pktlen;
+	u32 pktlen;
 	struct rx_info *rx_info;
 	struct pcie_dma_data *dma_data;
 	u8 signal;
