@@ -19,6 +19,7 @@
 
 #include <linux/etherdevice.h>
 #include <linux/skbuff.h>
+#include <linux/unaligned.h>
 
 #include "sysadpt.h"
 #include "core.h"
@@ -604,8 +605,8 @@ void pcie_rx_recv_ndp(unsigned long data)
 
 		bad_mic = false;
 		ctrl = le32_to_cpu(prx_ring_done->ctrl);
-		ctrl_case = ctrl & RXRING_CTRL_CASE_MASK;
-		stnid = (ctrl >> RXRING_CTRL_STA_SHIFT) & RXRING_CTRL_STA_MASK;
+		ctrl_case = FIELD_GET(RXRING_CTRL_CASE_MASK, ctrl);
+		stnid = FIELD_GET(RXRING_CTRL_STA_MASK, ctrl);
 		pcie_rx_update_ndp_cnts(priv, ctrl_case);
 
 		if (ctrl_case == RXRING_CASE_SLOW_DEL_DONE) {
@@ -633,7 +634,7 @@ void pcie_rx_recv_ndp(unsigned long data)
 				dev_kfree_skb_any(psk_buff);
 				break;
 			}
-			pktlen = psk_buff->data[12] << 8 | psk_buff->data[13];
+			pktlen = get_unaligned_be16(&psk_buff->data[12]);
 			pktlen += ETH_HLEN;
 
 			if (skb_tailroom(psk_buff) >= pktlen) {
@@ -678,9 +679,8 @@ void pcie_rx_recv_ndp(unsigned long data)
 			if (skb_tailroom(psk_buff) >= pktlen) {
 				skb_put(psk_buff, pktlen);
 				skb_pull(psk_buff, sizeof(*rx_info));
-				signal = ((le32_to_cpu(rx_info->rssi_x) >>
-					RXINFO_RSSI_X_SHIFT) &
-					RXINFO_RSSI_X_MASK);
+				signal = FIELD_GET(RXINFO_RSSI_X,
+						   le32_to_cpu(rx_info->rssi_x));
 				pcie_rx_process_slow_data(priv, psk_buff,
 							  bad_mic, signal,
 							  rx_info->qos_ctrl,

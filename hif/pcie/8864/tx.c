@@ -92,12 +92,8 @@ static int pcie_tx_ring_alloc(struct mwl_priv *priv)
 		desc->ptx_ring = (struct pcie_tx_desc *)
 			(mem + num * MAX_NUM_TX_RING_BYTES);
 
-		desc->pphys_tx_ring = (dma_addr_t)
-			((u32)pcie_priv->desc_data[0].pphys_tx_ring +
-			num * MAX_NUM_TX_RING_BYTES);
-
-		memset(desc->ptx_ring, 0x00,
-		       MAX_NUM_TX_RING_BYTES);
+		desc->pphys_tx_ring = pcie_priv->desc_data[0].pphys_tx_ring +
+				      num * MAX_NUM_TX_RING_BYTES;
 	}
 
 	mem = kzalloc(MAX_NUM_TX_HNDL_BYTES * PCIE_NUM_OF_DESC_DATA,
@@ -140,9 +136,8 @@ static int pcie_tx_ring_init(struct mwl_priv *priv)
 				desc->ptx_ring[i].status =
 					cpu_to_le32(EAGLE_TXD_STATUS_IDLE);
 				desc->ptx_ring[i].pphys_next =
-					cpu_to_le32((u32)desc->pphys_tx_ring +
-					((i + 1) *
-					sizeof(struct pcie_tx_desc)));
+					cpu_to_le32(lower_32_bits(desc->pphys_tx_ring) +
+						    (i + 1) * sizeof(struct pcie_tx_desc));
 				desc->tx_hndl[i].pdesc =
 					&desc->ptx_ring[i];
 				if (i < PCIE_MAX_NUM_TX_DESC - 1)
@@ -150,7 +145,7 @@ static int pcie_tx_ring_init(struct mwl_priv *priv)
 						&desc->tx_hndl[i + 1];
 			}
 			desc->ptx_ring[PCIE_MAX_NUM_TX_DESC - 1].pphys_next =
-				cpu_to_le32((u32)desc->pphys_tx_ring);
+				cpu_to_le32(lower_32_bits(desc->pphys_tx_ring));
 			desc->tx_hndl[PCIE_MAX_NUM_TX_DESC - 1].pnext =
 				&desc->tx_hndl[0];
 
@@ -482,7 +477,6 @@ static void pcie_non_pfu_tx_done(struct mwl_priv *priv)
 			tx_desc->status =
 				cpu_to_le32(EAGLE_TXD_STATUS_IDLE);
 			tx_hndl->psk_buff = NULL;
-			wmb(); /*Data Memory Barrier*/
 
 			dma_data = (struct pcie_dma_data *)done_skb->data;
 			wh = &dma_data->wh;
@@ -699,12 +693,9 @@ void pcie_8864_tx_xmit(struct ieee80211_hw *hw,
 		mgmtframe = true;
 		mgmt = (struct ieee80211_mgmt *)skb->data;
 	} else {
-		u16 pkt_type;
 		struct mwl_sta *sta_info;
 
-		pkt_type = be16_to_cpu(*((__be16 *)
-			&skb->data[ieee80211_hdrlen(wh->frame_control) + 6]));
-		if (pkt_type == ETH_P_PAE) {
+		if (skb->protocol == cpu_to_be16(ETH_P_PAE)) {
 			index = IEEE80211_AC_VO;
 			eapol_frame = true;
 		}

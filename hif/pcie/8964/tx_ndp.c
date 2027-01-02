@@ -69,7 +69,6 @@ static int pcie_tx_ring_alloc_ndp(struct mwl_priv *priv)
 	if (!mem)
 		goto err_no_mem;
 	desc->ptx_ring = (struct pcie_tx_desc_ndp *)mem;
-	memset(desc->ptx_ring, 0x00, MAX_NUM_TX_RING_BYTES);
 
 	mem = dma_alloc_coherent(priv->dev,
 				 MAX_NUM_TX_RING_DONE_BYTES,
@@ -78,7 +77,6 @@ static int pcie_tx_ring_alloc_ndp(struct mwl_priv *priv)
 	if (!mem)
 		goto err_no_mem;
 	desc->ptx_ring_done = (struct tx_ring_done *)mem;
-	memset(desc->ptx_ring_done, 0x00, MAX_NUM_TX_RING_DONE_BYTES);
 
 	mem = dma_alloc_coherent(priv->dev,
 				 DEFAULT_ACNT_RING_SIZE,
@@ -87,7 +85,6 @@ static int pcie_tx_ring_alloc_ndp(struct mwl_priv *priv)
 	if (!mem)
 		goto err_no_mem;
 	desc->pacnt_ring = (u8 *)mem;
-	memset(desc->pacnt_ring, 0x00, DEFAULT_ACNT_RING_SIZE);
 
 	desc->pacnt_buf = kzalloc(DEFAULT_ACNT_RING_SIZE, GFP_KERNEL);
 	if (!desc->pacnt_buf)
@@ -321,28 +318,29 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 				ieee80211_get_DA(wh));
 
 		if (tx_ctrl->flags & TX_CTRL_EAPOL)
-			ctrl = TXRING_CTRL_TAG_EAP << TXRING_CTRL_TAG_SHIFT;
+			ctrl = FIELD_PREP(TXRING_CTRL_TAG_MASK,
+					  TXRING_CTRL_TAG_EAP);
 		if (tx_ctrl->flags & TX_CTRL_TCP_ACK) {
 			pnext_tx_desc->tcp_dst_src =
 				cpu_to_le32(tx_ctrl->tcp_dst_src);
 			pnext_tx_desc->tcp_sn = cpu_to_le32(tx_ctrl->tcp_sn);
-			ctrl = TXRING_CTRL_TAG_TCP_ACK << TXRING_CTRL_TAG_SHIFT;
+			ctrl = FIELD_PREP(TXRING_CTRL_TAG_MASK,
+					  TXRING_CTRL_TAG_TCP_ACK);
 		}
-		ctrl |= (((tx_ctrl->tx_que_priority & TXRING_CTRL_QID_MASK) <<
-			TXRING_CTRL_QID_SHIFT) |
-			((tx_skb->len & TXRING_CTRL_LEN_MASK) <<
-			TXRING_CTRL_LEN_SHIFT));
+		ctrl |= FIELD_PREP(TXRING_CTRL_QID_MASK,
+				   tx_ctrl->tx_que_priority) |
+			FIELD_PREP(TXRING_CTRL_LEN_MASK, tx_skb->len);
 	} else {
 		/* Assigning rate code; use legacy 6mbps rate. */
-		pnext_tx_desc->u.rate_code = cpu_to_le16(RATECODE_TYPE_LEGACY +
-			(0 << RATECODE_MCS_SHIFT) + RATECODE_BW_20MHZ);
+		pnext_tx_desc->u.rate_code = cpu_to_le16(RATECODE_TYPE_LEGACY |
+			FIELD_PREP(RATECODE_MCS_MASK, 0) | RATECODE_BW_20MHZ);
 		pnext_tx_desc->u.max_retry = 5;
 
-		ctrl = (((tx_ctrl->tx_que_priority & TXRING_CTRL_QID_MASK) <<
-			TXRING_CTRL_QID_SHIFT) |
-			(((tx_skb->len - sizeof(struct pcie_dma_data)) &
-			TXRING_CTRL_LEN_MASK) << TXRING_CTRL_LEN_SHIFT) |
-			(TXRING_CTRL_TAG_MGMT << TXRING_CTRL_TAG_SHIFT));
+		ctrl = FIELD_PREP(TXRING_CTRL_QID_MASK,
+				  tx_ctrl->tx_que_priority) |
+			FIELD_PREP(TXRING_CTRL_LEN_MASK,
+				   tx_skb->len - sizeof(struct pcie_dma_data)) |
+			FIELD_PREP(TXRING_CTRL_TAG_MASK, TXRING_CTRL_TAG_MGMT);
 	}
 
 	dma = dma_map_single(&(pcie_priv->pdev)->dev, tx_skb->data,
@@ -387,7 +385,7 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 	if (++tx_send_head_new >= MAX_NUM_TX_DESC)
 		tx_send_head_new = 0;
 	desc->tx_sent_head = tx_send_head_new;
-	wmb(); /*Data Memory Barrier*/
+	/* writel() orders the descriptor writes before the doorbell. */
 	writel(tx_send_head_new, pcie_priv->iobase1 + MACREG_REG_TXSENDHEAD);
 	desc->tx_desc_busy_cnt++;
 
@@ -399,9 +397,9 @@ static inline int pcie_tx_skb_ndp(struct mwl_priv *priv,
 static inline void pcie_tx_check_tcp_ack(struct sk_buff *tx_skb,
 					 struct pcie_tx_ctrl_ndp *tx_ctrl)
 {
+	unsigned int off, iphlen;
 	struct iphdr *iph;
 	struct tcphdr *tcph;
-	unsigned int off;
 
 	if (!(tx_ctrl->flags & TX_CTRL_TYPE_DATA) ||
 	    tx_skb->protocol != htons(ETH_P_IP))
@@ -411,23 +409,19 @@ static inline void pcie_tx_check_tcp_ack(struct sk_buff *tx_skb,
 	off = tx_ctrl->hdrlen + 8;
 	if (skb_headlen(tx_skb) < off + sizeof(*iph))
 		return;
-
-	iph = (struct iphdr *)(tx_skb->data + off);
-	if (iph->protocol != IPPROTO_TCP || iph->ihl < 5)
+	iph = (void *)(tx_skb->data + off);
+	iphlen = iph->ihl * 4;
+	if (iph->protocol != IPPROTO_TCP || iphlen < sizeof(*iph) ||
+	    skb_headlen(tx_skb) < off + iphlen + sizeof(*tcph))
 		return;
+	tcph = (void *)(tx_skb->data + off + iphlen);
 
-	off += iph->ihl * 4;
-	if (skb_headlen(tx_skb) < off + sizeof(*tcph))
-		return;
-
-	tcph = (struct tcphdr *)(tx_skb->data + off);
-	if (!tcph->ack || tcph->syn || tcph->fin ||
-	    ntohs(iph->tot_len) != iph->ihl * 4 + tcph->doff * 4)
+	/* A bare ACK: no payload, SYN or FIN. */
+	if (!tcph->ack || tcph->syn || tcph->fin || ntohs(iph->tot_len) != iphlen + tcph->doff * 4)
 		return;
 
 	tx_ctrl->flags |= TX_CTRL_TCP_ACK;
-	tx_ctrl->tcp_dst_src = ntohs(tcph->source) |
-		(ntohs(tcph->dest) << 16);
+	tx_ctrl->tcp_dst_src = ntohs(tcph->source) | (ntohs(tcph->dest) << 16);
 	tx_ctrl->tcp_sn = ntohl(tcph->ack_seq);
 }
 

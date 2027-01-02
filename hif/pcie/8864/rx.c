@@ -56,8 +56,6 @@ static int pcie_rx_ring_alloc(struct mwl_priv *priv)
 		return -ENOMEM;
 	}
 
-	memset(desc->prx_ring, 0x00, MAX_NUM_RX_RING_BYTES);
-
 	desc->rx_hndl = kzalloc(MAX_NUM_RX_HNDL_BYTES, GFP_KERNEL);
 
 	if (!desc->rx_hndl) {
@@ -140,14 +138,14 @@ static int pcie_rx_ring_init(struct mwl_priv *priv)
 			pcie_rx_set_buff(desc, rx_hndl, skb, dma);
 			desc->prx_ring[i].rx_control =
 				EAGLE_RXD_CTRL_DRIVER_OWN;
-			val = (u32)desc->pphys_rx_ring +
+			val = lower_32_bits(desc->pphys_rx_ring) +
 			      ((i + 1) * sizeof(struct pcie_rx_desc));
 			desc->prx_ring[i].pphys_next = cpu_to_le32(val);
 			if (i < (PCIE_MAX_NUM_RX_DESC - 1))
 				rx_hndl->pnext = &desc->rx_hndl[i + 1];
 		}
 		desc->prx_ring[PCIE_MAX_NUM_RX_DESC - 1].pphys_next =
-			cpu_to_le32((u32)desc->pphys_rx_ring);
+			cpu_to_le32(lower_32_bits(desc->pphys_rx_ring));
 		desc->rx_hndl[PCIE_MAX_NUM_RX_DESC - 1].pnext =
 			&desc->rx_hndl[0];
 		desc->pnext_rx_hndl = &desc->rx_hndl[0];
@@ -230,15 +228,11 @@ static inline void pcie_rx_status(struct mwl_priv *priv,
 
 	rx_rate = le16_to_cpu(pdesc->rate);
 	pcie_rx_prepare_status(priv,
-			       rx_rate & MWL_RX_RATE_FORMAT_MASK,
-			       (rx_rate & MWL_RX_RATE_NSS_MASK) >>
-			       MWL_RX_RATE_NSS_SHIFT,
-			       (rx_rate & MWL_RX_RATE_BW_MASK) >>
-			       MWL_RX_RATE_BW_SHIFT,
-			       (rx_rate & MWL_RX_RATE_GI_MASK) >>
-			       MWL_RX_RATE_GI_SHIFT,
-			       (rx_rate & MWL_RX_RATE_RT_MASK) >>
-			       MWL_RX_RATE_RT_SHIFT,
+			       FIELD_GET(MWL_RX_RATE_FORMAT_MASK, rx_rate),
+			       FIELD_GET(MWL_RX_RATE_NSS_MASK, rx_rate),
+			       FIELD_GET(MWL_RX_RATE_BW_MASK, rx_rate),
+			       FIELD_GET(MWL_RX_RATE_GI_MASK, rx_rate),
+			       FIELD_GET(MWL_RX_RATE_RT_MASK, rx_rate),
 			       status);
 
 	status->freq = ieee80211_channel_to_frequency(pdesc->channel,

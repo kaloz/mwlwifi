@@ -182,7 +182,6 @@ static int mwl_prepare_cmd_buf(struct mwl_priv *priv)
 		    "priv->pcmd_buf = %p  priv->pphys_cmd_buf = %p\n",
 		    priv->pcmd_buf,
 		    (void *)priv->pphys_cmd_buf);
-	memset(priv->pcmd_buf, 0x00, CMD_BUF_SIZE);
 
 	return 0;
 
@@ -289,7 +288,8 @@ static void mwl_reg_notifier(struct wiphy *wiphy,
 	struct property *fcc_prop = NULL;
 	struct property *etsi_prop = NULL;
 	struct property *specific_prop = NULL;
-	u32 prop_value;
+	const __be32 *val;
+	int entries;
 	int i, j, k;
 #endif
 
@@ -348,41 +348,19 @@ static void mwl_reg_notifier(struct wiphy *wiphy,
 			 * setcap, the power levels, cdd and txantenna2.
 			 * Only load complete entries that fit in the table.
 			 */
-			i = 0;
-			j = 0;
-			while (prop->length - i >= MWL_PWR_TBL_ENTRY_SIZE &&
-			       j < SYSADPT_MAX_NUM_CHANNELS) {
-				prop_value =
-					be32_to_cpu(*(__be32 *)
-						    (prop->value + i));
-				priv->tx_pwr_tbl[j].channel = prop_value;
-				i += 4;
-				prop_value =
-					be32_to_cpu(*(__be32 *)
-						    (prop->value + i));
-				priv->tx_pwr_tbl[j].setcap = prop_value;
-				i += 4;
-				for (k = 0; k < SYSADPT_TX_POWER_LEVEL_TOTAL;
-				     k++) {
-					prop_value =
-						be32_to_cpu(*(__be32 *)
-							    (prop->value + i));
-					priv->tx_pwr_tbl[j].tx_power[k] =
-						prop_value;
-					i += 4;
-				}
-				prop_value =
-					be32_to_cpu(*(__be32 *)
-						    (prop->value + i));
-				priv->tx_pwr_tbl[j].cdd =
-					(prop_value == 0) ? false : true;
-				i += 4;
-				prop_value =
-					be32_to_cpu(*(__be32 *)
-						    (prop->value + i));
-				priv->tx_pwr_tbl[j].txantenna2 = prop_value;
-				i += 4;
-				j++;
+			val = prop->value;
+			entries = min_t(int,
+					prop->length / MWL_PWR_TBL_ENTRY_SIZE,
+					SYSADPT_MAX_NUM_CHANNELS);
+			for (j = 0; j < entries; j++) {
+				struct mwl_tx_pwr_tbl *tbl = &priv->tx_pwr_tbl[j];
+
+				tbl->channel = be32_to_cpup(val++);
+				tbl->setcap = be32_to_cpup(val++);
+				for (k = 0; k < SYSADPT_TX_POWER_LEVEL_TOTAL; k++)
+					tbl->tx_power[k] = be32_to_cpup(val++);
+				tbl->cdd = !!be32_to_cpup(val++);
+				tbl->txantenna2 = be32_to_cpup(val++);
 			}
 
 			/* Dump loaded power tabel */
@@ -571,17 +549,15 @@ static void mwl_set_vht_caps(struct mwl_priv *priv,
 	if (band->vht_cap.cap & (IEEE80211_VHT_CAP_SU_BEAMFORMEE_CAPABLE |
 	    IEEE80211_VHT_CAP_MU_BEAMFORMEE_CAPABLE)) {
 		band->vht_cap.cap |=
-			((rx_chains - 1) <<
-			IEEE80211_VHT_CAP_BEAMFORMEE_STS_SHIFT) &
-			IEEE80211_VHT_CAP_BEAMFORMEE_STS_MASK;
+			FIELD_PREP(IEEE80211_VHT_CAP_BEAMFORMEE_STS_MASK,
+				   rx_chains - 1);
 	}
 
 	if (band->vht_cap.cap & (IEEE80211_VHT_CAP_SU_BEAMFORMER_CAPABLE |
 	    IEEE80211_VHT_CAP_MU_BEAMFORMER_CAPABLE)) {
 		band->vht_cap.cap |=
-			((tx_chains - 1) <<
-			IEEE80211_VHT_CAP_SOUNDING_DIMENSIONS_SHIFT) &
-			IEEE80211_VHT_CAP_SOUNDING_DIMENSIONS_MASK;
+			FIELD_PREP(IEEE80211_VHT_CAP_SOUNDING_DIMENSIONS_MASK,
+				   tx_chains - 1);
 	}
 }
 
